@@ -8,7 +8,10 @@ const OPERATIONS: string[] = ['Land Survey', 'Land Development', 'Structural', '
 const CATEGORIES: string[] = ['SOP', 'Policy', 'Standards', 'Training Material', 'Video & Recorded Sessions', 'Work Instructions', 'Guidelines', 'Templates & Forms', 'Project Reference', 'Technical Documentation', 'Other'];
 const TAG_OPTIONS: string[] = ['Process', 'Project', 'Client', 'Internal', 'Reference', 'Checklist', 'Guide', 'Template', 'CAD', 'BIM', 'Revit', 'AutoCAD', 'Structural', 'Mechanical', 'Quality', 'Delivery', 'Onboarding', 'Training', 'Best Practice', 'Lessons Learned', 'Troubleshooting', 'Safety', 'Compliance', 'Design', 'Engineering'];
 
+interface IKaptureConfig { primaryColor: string; accentColor: string; heroTitle: string; heroSubtitle: string; logoUrl: string; showTopics: boolean; showLatest: boolean; showVideos: boolean; }
+const DEFAULT_CONFIG: IKaptureConfig = { primaryColor: '#e33237', accentColor: '#f6d75b', heroTitle: 'Indovance Knowledge Hub', heroSubtitle: 'One place to capture, organise and share the knowledge that powers Indovance.', logoUrl: '', showTopics: true, showLatest: true, showVideos: true };
 interface IState {
+  activeView: 'workspace' | 'settings'; isSuperAdmin: boolean; configLoading: boolean; configSaving: boolean; config: IKaptureConfig; configMessage: string;
   files: IKnowledgeFile[]; loading: boolean; uploading: boolean; message: string; error: string;
   selectedFile?: File; selectedFiles: File[]; failedFiles: File[]; uploadProgress: string; page: number; pageSize: number; previewFile?: IKnowledgeFile; department: string; subDepartment: string; category: string; description: string; tags: string[]; search: string; filterDepartment: string; filterCategory: string; manifest: { [name: string]: { department: string; subDepartment: string; category: string; description: string; tags: string } };
 }
@@ -16,10 +19,43 @@ interface IState {
 export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IState> {
   constructor(props: IKaptureAdminProps) {
     super(props);
-    this.state = { files: [], loading: true, uploading: false, message: '', error: '', selectedFiles: [], failedFiles: [], uploadProgress: '', page: 1, pageSize: 8, department: '', subDepartment: '', category: '', description: '', tags: [], search: '', filterDepartment: '', filterCategory: '', manifest: {} };
+    this.state = { activeView: 'workspace', isSuperAdmin: false, configLoading: true, configSaving: false, config: { ...DEFAULT_CONFIG }, configMessage: '', files: [], loading: true, uploading: false, message: '', error: '', selectedFiles: [], failedFiles: [], uploadProgress: '', page: 1, pageSize: 8, department: '', subDepartment: '', category: '', description: '', tags: [], search: '', filterDepartment: '', filterCategory: '', manifest: {} };
   }
-  public componentDidMount(): void { this.loadFiles(); }
+  public componentDidMount(): void { this.loadFiles(); this.loadAdminSettings(); }
   private api = (path: string): string => `${this.props.siteUrl}/_api${path}`;
+  private async loadAdminSettings(): Promise<void> {
+    try {
+      const userResponse = await this.request(this.api('/web/currentuser?$select=Id,IsSiteAdmin'), 'GET');
+      const user = userResponse.ok ? await userResponse.json() : {};
+      let allowed = !!user.IsSiteAdmin;
+      const groupsResponse = await this.request(this.api('/web/currentuser/groups?$select=Title'), 'GET');
+      if (groupsResponse.ok) { const groups = await groupsResponse.json(); allowed = allowed || (groups.value || []).some((g: any) => String(g.Title).toLowerCase() === 'kapture super admins'); }
+      this.setState({ isSuperAdmin: allowed });
+      const root = this.props.repositoryFolder.replace(/\/$/, '');
+      const cfgResponse = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(root + '/_KaptureConfig.json')}')/$value`), 'GET');
+      if (cfgResponse.ok) { const saved = JSON.parse(await cfgResponse.text()); this.setState({ config: { ...DEFAULT_CONFIG, ...saved } }); }
+    } catch (_) { /* Settings remain at the Indovance defaults until the config file is available. */ }
+    this.setState({ configLoading: false });
+  }
+  private saveAdminSettings = async (): Promise<void> => {
+    if (!this.state.isSuperAdmin) { this.setState({ configMessage: 'Only Kapture Super Admins can publish platform settings.' }); return; }
+    this.setState({ configSaving: true, configMessage: '' });
+    try {
+      const root = this.props.repositoryFolder.replace(/\/$/, '');
+      const filePath = `${root}/_KaptureConfig.json`;
+      const exists = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(filePath)}')?$select=Name`), 'GET');
+      const blob = new Blob([JSON.stringify(this.state.config, null, 2)], { type: 'application/json' });
+      if (exists.ok) {
+        const update = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(filePath)}')/$value`), 'POST', blob, { 'X-HTTP-Method': 'PUT', 'IF-MATCH': '*' });
+        if (!update.ok) throw new Error(`SharePoint could not update Kapture configuration (${update.status}).`);
+      } else if (exists.status === 404) {
+        const create = await this.request(this.api(`/web/GetFolderByServerRelativeUrl('${this.escapeOData(root)}')/Files/add(url='_KaptureConfig.json',overwrite=false)`), 'POST', blob);
+        if (!create.ok) throw new Error(`SharePoint could not create Kapture configuration (${create.status}).`);
+      } else throw new Error(`Could not check Kapture configuration (${exists.status}).`);
+      this.setState({ configMessage: 'Settings published. Refresh the Employee Wiki to load the new configuration.', configSaving: false });
+    } catch (e) { this.setState({ configMessage: e instanceof Error ? e.message : 'Unable to save settings.', configSaving: false }); }
+  };
+
   private escapeOData = (value: string): string => value.replace(/'/g, "''");
   private async request(url: string, method: string, body?: string | Blob, extraHeaders?: { [key: string]: string }): Promise<SPHttpClientResponse> {
     const headers: { [key: string]: string } = { Accept: 'application/json;odata=nometadata' };
@@ -185,16 +221,39 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
   private get categoryStats(): { name: string; count: number }[] { return CATEGORIES.map(name => ({ name, count: this.state.files.filter(f => f.Category === name).length })).sort((a,b) => b.count-a.count); }
   private get operationsStats(): { name: string; count: number }[] { return OPERATIONS.map(name => ({ name, count: this.state.files.filter(f => f.Department === 'Operations' && f.SubDepartment === name).length })).sort((a,b) => b.count-a.count); }
   private get visibleFiles(): IKnowledgeFile[] { const term = this.state.search.toLowerCase(); return this.state.files.filter(f => f.Name.toLowerCase().indexOf(term) >= 0 && (!this.state.filterDepartment || f.Department === this.state.filterDepartment) && (!this.state.filterCategory || f.Category === this.state.filterCategory)); }
+  private renderSettings(): React.ReactElement<any> {
+    const update = (key: keyof IKaptureConfig, value: any) => this.setState(state => ({ config: { ...state.config, [key]: value } }));
+    return <section className={styles.settingsPanel}>
+      <div className={styles.sectionTitle}><div><span className={styles.kicker}>SUPER ADMIN · PLATFORM SETTINGS</span><h2>Make Kapture yours</h2><p>Manage the shared visual identity and homepage experience without changing source code.</p></div><button className={styles.refresh} onClick={() => this.setState({ activeView: 'workspace' })}>← Back to workspace</button></div>
+      {this.state.configLoading ? <div className={styles.empty}>Loading configuration…</div> : <div className={styles.settingsGrid}>
+        <div className={styles.analyticsCard}><h3>Brand identity</h3><p>These settings are shared with the Employee Wiki.</p>
+          <label className={styles.field}>Primary brand colour<input type="color" value={this.state.config.primaryColor} onChange={e => update('primaryColor', e.target.value)} /></label>
+          <label className={styles.field}>Accent colour<input type="color" value={this.state.config.accentColor} onChange={e => update('accentColor', e.target.value)} /></label>
+          <label className={styles.field}>Logo image URL<input value={this.state.config.logoUrl} onChange={e => update('logoUrl', e.target.value)} placeholder="Optional HTTPS image URL" /></label>
+        </div>
+        <div className={styles.analyticsCard}><h3>Employee Wiki homepage</h3><p>Update the welcome message and choose which sections are visible.</p>
+          <label className={styles.field}>Hero heading<input value={this.state.config.heroTitle} onChange={e => update('heroTitle', e.target.value)} /></label>
+          <label className={styles.field}>Hero description<textarea rows={3} value={this.state.config.heroSubtitle} onChange={e => update('heroSubtitle', e.target.value)} /></label>
+          <label className={styles.settingToggle}><input type="checkbox" checked={this.state.config.showTopics} onChange={e => update('showTopics', e.target.checked)} /> Show topic discovery</label>
+          <label className={styles.settingToggle}><input type="checkbox" checked={this.state.config.showLatest} onChange={e => update('showLatest', e.target.checked)} /> Show latest knowledge</label>
+          <label className={styles.settingToggle}><input type="checkbox" checked={this.state.config.showVideos} onChange={e => update('showVideos', e.target.checked)} /> Show Learning on Demand</label>
+        </div>
+        <div className={styles.settingsPreview}><span className={styles.kicker}>LIVE PREVIEW</span><div style={{ borderTop: `5px solid ${this.state.config.primaryColor}`, padding: 22, borderRadius: 12, background: '#f8fafc' }}><small style={{ color: this.state.config.primaryColor, fontWeight: 800 }}>INDOVANCE KNOWLEDGE HUB</small><h2 style={{ color: '#202938', margin: '10px 0' }}>{this.state.config.heroTitle}</h2><p style={{ color: '#64748b' }}>{this.state.config.heroSubtitle}</p><span style={{ display: 'inline-block', background: this.state.config.primaryColor, color: '#fff', padding: '8px 13px', borderRadius: 7 }}>Explore knowledge</span></div></div>
+        <div className={styles.settingsActions}><button className={styles.primary} disabled={this.state.configSaving} onClick={this.saveAdminSettings}>{this.state.configSaving ? 'Publishing…' : 'Publish settings'}</button>{!!this.state.configMessage && <p>{this.state.configMessage}</p>}<small>Settings are stored in _KaptureConfig.json in the repository root. SharePoint permissions still govern who can publish them.</small></div>
+      </div>}
+    </section>;
+  }
   public render(): React.ReactElement<IKaptureAdminProps> {
     const maxDept = Math.max(1, ...this.departmentStats.map(x => x.count));
     const maxCat = Math.max(1, ...this.categoryStats.map(x => x.count));
     const maxOps = Math.max(1, ...this.operationsStats.map(x => x.count));
-    return <div className={styles.root}>
+    return <div className={styles.root} style={{ ['--kapture-primary' as any]: this.state.config.primaryColor, ['--kapture-accent' as any]: this.state.config.accentColor } as React.CSSProperties}>
       <div className={styles.topbar}><div className={styles.brandText}><strong className={styles.indovanceWordmark}>INDOVANCE</strong><span>KNOWLEDGE OPERATIONS</span></div><div className={styles.topSpacer} /><div className={styles.profile}><span className={styles.avatar}>{(this.props.displayName || 'A').charAt(0).toUpperCase()}</span><span><small>ADMINISTRATOR</small><strong>{this.props.displayName}</strong></span></div></div>
       <section className={styles.hero}><div className={styles.heroCopy}><div className={styles.eyebrow}>INDOVANCE · KNOWLEDGE OPERATIONS</div><h1>Indovance Knowledge Hub</h1><p>One place to capture, organise and share the knowledge that powers Indovance.</p></div><div className={styles.heroArt}><div className={styles.heroStamp}><strong>INDOVANCE</strong><span>KNOWLEDGE HUB</span><i /></div></div></section>
       <div className={styles.sectionTitle}><div><span className={styles.kicker}>ADMIN WORKSPACE</span><h2>Knowledge operations</h2><p>Upload resources, monitor coverage and manage the knowledge repository.</p></div><button className={styles.refresh} onClick={() => this.loadFiles()}>↻ Refresh repository</button></div>
+      <div className={styles.adminNav}><button className={this.state.activeView === 'workspace' ? styles.navActive : ''} onClick={() => this.setState({ activeView: 'workspace' })}>Workspace</button>{this.state.isSuperAdmin && <button className={this.state.activeView === 'settings' ? styles.navActive : ''} onClick={() => this.setState({ activeView: 'settings' })}>⚙ Platform settings <small>Super Admin</small></button>}</div>
       {this.state.message && <div className={styles.success}><b>✓</b>{this.state.message}</div>}{this.state.error && <div className={styles.error}><b>!</b>{this.state.error}</div>}
-      <div className={styles.layout}>
+      {this.state.activeView === 'settings' && this.state.isSuperAdmin ? this.renderSettings() : <><div className={styles.layout}>
         <section className={styles.uploadCard}><div className={styles.cardHead}><div className={styles.iconBadge}><span>↑</span></div><div><h3>Add to the knowledge base</h3><p>Share a useful resource with your colleagues.</p></div></div>
           <label className={styles.dropzone}><input id="kapture-admin-file" type="file" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.mp4,.mov,.wmv,.avi,.m4v,.webm" onChange={this.onFileChange} /><span className={styles.uploadGlyph}>⇧</span><strong>{this.state.selectedFiles.length ? `${this.state.selectedFiles.length} files selected` : 'Choose files to upload'}</strong><small>{this.state.selectedFiles.length ? `${this.state.selectedFiles.slice(0, 3).map(f => f.name).join(', ')}${this.state.selectedFiles.length > 3 ? ` and ${this.state.selectedFiles.length - 3} more` : ''}` : 'Select multiple documents or videos in one batch'}</small><em>Browse files</em></label>
           <div className={styles.formGrid}><label className={styles.field}>Department<select value={this.state.department} onChange={e => this.setState({ department: e.target.value, subDepartment: '' })}><option value="">Select department</option>{DEPARTMENTS.map(d => <option key={d} value={d}>{d}</option>)}</select></label>
@@ -212,6 +271,7 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
         </section>
       </div>
       <section className={styles.analytics}><div className={styles.analyticsHeading}><div><span className={styles.kicker}>REPOSITORY INSIGHTS</span><h2>Knowledge coverage</h2><p>Live counts calculated from each document’s repository folder path.</p></div><div className={styles.totalMetric}><strong>{this.state.files.length}</strong><span>TOTAL DOCUMENTS</span></div></div><div className={styles.analyticsGrid}><div className={styles.analyticsCard}><h3>Documents by department</h3><p>Where organisational knowledge is currently stored</p>{this.departmentStats.map(item => <div className={styles.statRow} key={item.name}><div><span>{item.name}</span><b>{item.count}</b></div><div className={styles.barTrack}><i style={{ width: `${(item.count / maxDept) * 100}%` }} /></div></div>)}</div><div className={styles.analyticsCard}><h3>Documents by category</h3><p>Content mix across the repository</p>{this.categoryStats.map(item => <div className={styles.statRow} key={item.name}><div><span>{item.name}</span><b>{item.count}</b></div><div className={styles.barTrack}><i style={{ width: `${(item.count / maxCat) * 100}%` }} /></div></div>)}</div><div className={styles.analyticsCard}><h3>Operations capabilities</h3><p>Knowledge coverage across Operations sub-departments</p>{this.operationsStats.map(item => <div className={styles.statRow} key={item.name}><div><span>{item.name}</span><b>{item.count}</b></div><div className={styles.barTrack}><i style={{ width: `${(item.count / maxOps) * 100}%` }} /></div></div>)}</div></div><div className={styles.analyticsNote}>Department, sub-department and category counts are inferred from folder locations. Descriptions and selected tags are stored in a small application index file in the repository root.</div></section>
+      </>}
       {this.state.previewFile && <div role="dialog" aria-modal="true" aria-label="Document preview" style={{position:'fixed',inset:0,zIndex:10000,background:'rgba(15,23,42,.72)',display:'flex',alignItems:'center',justifyContent:'center',padding:20}}><div style={{background:'#fff',width:'min(1200px,96vw)',height:'min(850px,92vh)',borderRadius:14,overflow:'hidden',display:'flex',flexDirection:'column'}}><div style={{padding:'12px 18px',display:'flex',justifyContent:'space-between',alignItems:'center',borderBottom:'1px solid #e2e8f0'}}><strong>{this.state.previewFile.Name}</strong><button className={styles.refresh} onClick={()=>this.setState({previewFile:undefined})}>Close preview ✕</button></div><iframe title={this.state.previewFile.Name} src={`${this.state.previewFile.ServerRelativeUrl}?web=1`} style={{border:0,width:'100%',height:'100%'}} /></div></div>}<footer className={styles.footer}><span>INDOVANCE <b>·</b> KNOWLEDGE OPERATIONS</span><span>Built for sharing what we know.</span></footer>
     </div>;
   }
