@@ -70,9 +70,9 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
     if (!this.state.isSuperAdmin) return;
     this.setState({ feedbackLoading: true, feedbackError: '' });
     try {
-      const response = await this.request(this.api("/web/lists/GetByTitle('KaptureFeedback')/items?$select=Id,Title,ArticlePath,ArticleTitle,Vote,Comments,UserEmail,Department,Category,Created&$orderby=Created desc&$top=5000"), 'GET');
-      if (response.status === 404) throw new Error("The KaptureFeedback list has not been created yet. Create it using the SharePoint setup specification, then refresh this dashboard.");
-      if (!response.ok) throw new Error(`Unable to read KaptureFeedback (${response.status}). Check that this account has permission to view all feedback items.`);
+      const response = await this.request(this.api("/web/lists/GetByTitle('KaptureWikiFeedback')/items?$select=Id,Title,ArticlePath,ArticleTitle,Vote,Comments,UserEmail,Department,Category,Created&$orderby=Created desc&$top=5000"), 'GET');
+      if (response.status === 404) throw new Error("The KaptureWikiFeedback list has not been created yet. Create it using the SharePoint setup specification, then refresh this dashboard.");
+      if (!response.ok) throw new Error(`Unable to read KaptureWikiFeedback (${response.status}). Check that this account has permission to view all feedback items.`);
       const payload = await response.json();
       this.setState({ feedbackItems: payload.value || [], feedbackLoading: false });
     } catch (e) { this.setState({ feedbackLoading: false, feedbackError: e instanceof Error ? e.message : 'Unable to load feedback.' }); }
