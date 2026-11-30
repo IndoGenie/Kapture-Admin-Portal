@@ -86,7 +86,7 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
     items.forEach(x => { const key = String(x.ArticlePath || x.Title || x.ArticleTitle || 'Unknown article'); if (!byArticle[key]) byArticle[key] = { key, title: x.ArticleTitle || x.Title || 'Untitled article', yes: 0, no: 0, comments: 0 }; if (String(x.Vote || '').toLowerCase() === 'yes') byArticle[key].yes++; if (String(x.Vote || '').toLowerCase() === 'no') byArticle[key].no++; if (String(x.Comments || '').trim()) byArticle[key].comments++; });
     const articles = Object.keys(byArticle).map(k => byArticle[k]).sort((a,b) => (b.yes+b.no)-(a.yes+a.no));
     const recent = items.slice(0, 12); const buckets: { [key: string]: number } = {};
-    items.forEach(x => { const d = new Date(x.Created); if (!isNaN(d.getTime())) { const k = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; buckets[k] = (buckets[k] || 0) + 1; } });
+    items.forEach(x => { const d = new Date(x.Created); if (!isNaN(d.getTime())) { const k = `${d.getFullYear()}-${('0' + (d.getMonth()+1)).slice(-2)}`; buckets[k] = (buckets[k] || 0) + 1; } });
     const months = Object.keys(buckets).sort().slice(-6); const maxMonth = Math.max(1, ...months.map(m => buckets[m]));
     const card: React.CSSProperties = { background:'#fff', border:'1px solid #e2e8f0', borderRadius:14, padding:18, boxShadow:'0 8px 24px rgba(15,23,42,.04)' };
     const metric: React.CSSProperties = { fontSize:30, fontWeight:750, color:'#1e293b', lineHeight:1.15, marginTop:8 };
