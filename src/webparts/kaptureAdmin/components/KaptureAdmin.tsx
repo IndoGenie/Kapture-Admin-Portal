@@ -13,15 +13,15 @@ const TAG_OPTIONS: string[] = ['Process', 'Project', 'Client', 'Internal', 'Refe
 interface IKaptureConfig { primaryColor: string; accentColor: string; heroTitle: string; heroSubtitle: string; logoUrl: string; showTopics: boolean; showLatest: boolean; showVideos: boolean; fontFamily: string; heroAlignment: string; }
 const DEFAULT_CONFIG: IKaptureConfig = { primaryColor: '#e33237', accentColor: '#f6d75b', heroTitle: 'Indovance Knowledge Hub', heroSubtitle: 'One place to capture, organise and share the knowledge that powers Indovance.', logoUrl: '', showTopics: true, showLatest: true, showVideos: true, fontFamily: 'Segoe UI', heroAlignment: 'left' };
 interface IState {
-  activeView: 'workspace' | 'settings'; isSuperAdmin: boolean; allowedDepartments: string[]; canUpload: boolean; configLoading: boolean; configSaving: boolean; config: IKaptureConfig; configMessage: string;
+  activeView: 'workspace' | 'settings' | 'insights'; isSuperAdmin: boolean; allowedDepartments: string[]; canUpload: boolean; configLoading: boolean; configSaving: boolean; config: IKaptureConfig; configMessage: string; feedbackLoading: boolean; feedbackError: string; feedbackItems: any[];
   files: IKnowledgeFile[]; loading: boolean; uploading: boolean; message: string; error: string;
-  selectedFile?: File; selectedFiles: File[]; failedFiles: File[]; uploadProgress: string; page: number; pageSize: number; previewFile?: IKnowledgeFile; previewUrl: string; previewLoading: boolean; previewError: string; readerPages: string[]; department: string; subDepartment: string; category: string; description: string; tags: string[]; search: string; filterDepartment: string; filterCategory: string; manifest: { [name: string]: { department: string; subDepartment: string; category: string; description: string; tags: string } };
+  selectedFile?: File; selectedFiles: File[]; failedFiles: File[]; uploadProgress: string; page: number; pageSize: number; previewFile?: IKnowledgeFile; previewUrl: string; previewLoading: boolean; previewError: string; readerPages: string[]; readerHtml: string; department: string; subDepartment: string; category: string; description: string; tags: string[]; search: string; filterDepartment: string; filterCategory: string; manifest: { [name: string]: { department: string; subDepartment: string; category: string; description: string; tags: string } };
 }
 
 export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IState> {
   constructor(props: IKaptureAdminProps) {
     super(props);
-    this.state = { activeView: 'workspace', isSuperAdmin: false, allowedDepartments: [], canUpload: false, configLoading: true, configSaving: false, config: { ...DEFAULT_CONFIG }, configMessage: '', files: [], loading: true, uploading: false, message: '', error: '', selectedFiles: [], failedFiles: [], uploadProgress: '', page: 1, pageSize: 8, previewUrl: '', previewLoading: false, previewError: '', readerPages: [], department: '', subDepartment: '', category: '', description: '', tags: [], search: '', filterDepartment: '', filterCategory: '', manifest: {} };
+    this.state = { activeView: 'workspace', isSuperAdmin: false, allowedDepartments: [], canUpload: false, configLoading: true, configSaving: false, config: { ...DEFAULT_CONFIG }, configMessage: '', feedbackLoading: false, feedbackError: '', feedbackItems: [], files: [], loading: true, uploading: false, message: '', error: '', selectedFiles: [], failedFiles: [], uploadProgress: '', page: 1, pageSize: 8, previewUrl: '', previewLoading: false, previewError: '', readerPages: [], readerHtml: '', department: '', subDepartment: '', category: '', description: '', tags: [], search: '', filterDepartment: '', filterCategory: '', manifest: {} };
   }
   public componentDidMount(): void { this.initialize(); }
   private async initialize(): Promise<void> { await this.loadAdminSettings(); await this.loadFiles(); }
@@ -66,6 +66,42 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
     } catch (e) { this.setState({ configMessage: e instanceof Error ? e.message : 'Unable to save settings.', configSaving: false }); }
   };
 
+  private loadFeedbackInsights = async (): Promise<void> => {
+    if (!this.state.isSuperAdmin) return;
+    this.setState({ feedbackLoading: true, feedbackError: '' });
+    try {
+      const response = await this.request(this.api("/web/lists/GetByTitle('KaptureFeedback')/items?$select=Id,Title,ArticlePath,ArticleTitle,Vote,Comments,UserEmail,Department,Category,Created&$orderby=Created desc&$top=5000"), 'GET');
+      if (response.status === 404) throw new Error("The KaptureFeedback list has not been created yet. Create it using the SharePoint setup specification, then refresh this dashboard.");
+      if (!response.ok) throw new Error(`Unable to read KaptureFeedback (${response.status}). Check that this account has permission to view all feedback items.`);
+      const payload = await response.json();
+      this.setState({ feedbackItems: payload.value || [], feedbackLoading: false });
+    } catch (e) { this.setState({ feedbackLoading: false, feedbackError: e instanceof Error ? e.message : 'Unable to load feedback.' }); }
+  };
+  private renderInsights(): React.ReactElement<any> {
+    const items = this.state.feedbackItems || [];
+    const yes = items.filter(x => String(x.Vote || '').toLowerCase() === 'yes').length;
+    const no = items.filter(x => String(x.Vote || '').toLowerCase() === 'no').length;
+    const rated = yes + no; const positive = rated ? Math.round(yes / rated * 100) : 0;
+    const byArticle: { [key: string]: any } = {};
+    items.forEach(x => { const key = String(x.ArticlePath || x.Title || x.ArticleTitle || 'Unknown article'); if (!byArticle[key]) byArticle[key] = { key, title: x.ArticleTitle || x.Title || 'Untitled article', yes: 0, no: 0, comments: 0 }; if (String(x.Vote || '').toLowerCase() === 'yes') byArticle[key].yes++; if (String(x.Vote || '').toLowerCase() === 'no') byArticle[key].no++; if (String(x.Comments || '').trim()) byArticle[key].comments++; });
+    const articles = Object.keys(byArticle).map(k => byArticle[k]).sort((a,b) => (b.yes+b.no)-(a.yes+a.no));
+    const recent = items.slice(0, 12); const buckets: { [key: string]: number } = {};
+    items.forEach(x => { const d = new Date(x.Created); if (!isNaN(d.getTime())) { const k = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; buckets[k] = (buckets[k] || 0) + 1; } });
+    const months = Object.keys(buckets).sort().slice(-6); const maxMonth = Math.max(1, ...months.map(m => buckets[m]));
+    const card: React.CSSProperties = { background:'#fff', border:'1px solid #e2e8f0', borderRadius:14, padding:18, boxShadow:'0 8px 24px rgba(15,23,42,.04)' };
+    const metric: React.CSSProperties = { fontSize:30, fontWeight:750, color:'#1e293b', lineHeight:1.15, marginTop:8 };
+    return <section style={{display:'grid',gap:18}}>
+      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:12,flexWrap:'wrap'}}><div><span className={styles.kicker}>EMPLOYEE EXPERIENCE</span><h2 style={{margin:'5px 0'}}>Feedback & content insights</h2><p style={{margin:0,color:'#64748b'}}>Article usefulness signals submitted by employees. Restricted to authorised Super Admins.</p></div><button className={styles.refresh} onClick={this.loadFeedbackInsights} disabled={this.state.feedbackLoading}>{this.state.feedbackLoading ? 'Refreshing…' : '↻ Refresh insights'}</button></div>
+      {this.state.feedbackError && <div className={styles.error}>{this.state.feedbackError}</div>}
+      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(165px,1fr))',gap:12}}>{[{label:'Total responses',value:rated,sub:'Submitted ratings'},{label:'Positive responses',value:yes,sub:'Found this useful'},{label:'Needs improvement',value:no,sub:'Not yet useful'},{label:'Positive rating',value:`${positive}%`,sub:'Of submitted ratings'},{label:'Articles rated',value:articles.length,sub:'Distinct article paths'}].map(m=><div style={card} key={m.label}><small style={{color:'#64748b'}}>{m.label}</small><div style={metric}>{m.value}</div><small style={{color:'#94a3b8'}}>{m.sub}</small></div>)}</div>
+      <div style={{display:'grid',gridTemplateColumns:'minmax(0,1.5fr) minmax(260px,1fr)',gap:14}}>
+        <div style={card}><h3 style={{marginTop:0}}>Article-level feedback</h3><p style={{color:'#64748b',fontSize:12}}>Ranked by employee response count.</p>{articles.length ? <div style={{overflowX:'auto'}}><table style={{width:'100%',borderCollapse:'collapse',fontSize:13}}><thead><tr style={{textAlign:'left',color:'#64748b',borderBottom:'1px solid #e2e8f0'}}><th style={{padding:'10px 6px'}}>Article</th><th>Yes</th><th>Not yet</th><th>Positive</th><th>Comments</th></tr></thead><tbody>{articles.map(a=><tr key={a.key} style={{borderBottom:'1px solid #f1f5f9'}}><td style={{padding:'11px 6px',fontWeight:650,minWidth:180}}>{a.title}</td><td>{a.yes}</td><td>{a.no}</td><td>{a.yes+a.no ? `${Math.round(a.yes/(a.yes+a.no)*100)}%` : '—'}</td><td>{a.comments}</td></tr>)}</tbody></table></div> : <p style={{color:'#94a3b8'}}>No article feedback has been submitted yet.</p>}</div>
+        <div style={card}><h3 style={{marginTop:0}}>Response trend</h3><p style={{color:'#64748b',fontSize:12}}>Feedback submissions by month.</p>{months.length ? months.map(m=><div key={m} style={{margin:'14px 0'}}><div style={{display:'flex',justifyContent:'space-between',fontSize:12,marginBottom:5}}><span>{m}</span><b>{buckets[m]}</b></div><div style={{height:9,background:'#f1f5f9',borderRadius:20,overflow:'hidden'}}><div style={{height:'100%',width:`${buckets[m]/maxMonth*100}%`,background:'#e33237',borderRadius:20}} /></div></div>) : <p style={{color:'#94a3b8'}}>Trend data will appear after feedback is submitted.</p>}</div>
+      </div>
+      <div style={card}><h3 style={{marginTop:0}}>Recent employee feedback</h3>{recent.length ? recent.map((x,i)=><div key={x.Id || i} style={{padding:'12px 0',borderTop:'1px solid #f1f5f9',display:'grid',gridTemplateColumns:'minmax(160px,1.3fr) minmax(120px,1fr) auto',gap:12,alignItems:'start'}}><div><b>{x.ArticleTitle || x.Title || 'Untitled article'}</b><small style={{display:'block',color:'#94a3b8',marginTop:4}}>{x.Department || 'Department not specified'} · {x.Category || 'Category not specified'}</small></div><div style={{fontSize:13,color:'#475569'}}>{x.Comments || 'No comment provided'}</div><div style={{fontSize:12,fontWeight:700,color:String(x.Vote).toLowerCase()==='yes'?'#16845b':'#b45309'}}>{String(x.Vote).toLowerCase()==='yes'?'👍 Yes':'👎 Not yet'}<small style={{display:'block',fontWeight:400,color:'#94a3b8',marginTop:4}}>{x.Created ? new Date(x.Created).toLocaleDateString() : ''}</small></div></div>) : <p style={{color:'#94a3b8'}}>No feedback records found.</p>}</div>
+      <p style={{fontSize:11,color:'#94a3b8',margin:0}}>This dashboard reports submitted feedback only. Page views, unique visitors, searches and reading completion are not yet instrumented.</p>
+    </section>;
+  }
   private escapeOData = (value: string): string => value.replace(/'/g, "''");
   private async request(url: string, method: string, body?: string | Blob, extraHeaders?: { [key: string]: string }): Promise<SPHttpClientResponse> {
     const headers: { [key: string]: string } = { Accept: 'application/json;odata=nometadata' };
@@ -228,7 +264,7 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
   }
   private async upload(): Promise<void> { return this.uploadBatch(); }
   private openPreview = async (file: IKnowledgeFile): Promise<void> => {
-    this.setState({ previewFile: file, previewUrl: '', previewLoading: true, previewError: '', readerPages: [] });
+    this.setState({ previewFile: file, previewUrl: '', previewLoading: true, previewError: '', readerPages: [], readerHtml: '' });
     const ext = (file.Name.split('.').pop() || '').toLowerCase();
     try {
       if (ext === 'pdf') {
@@ -242,17 +278,34 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
         pdfjs.GlobalWorkerOptions.workerSrc = pdfjsWorker as any;
         const task: any = pdfjs.getDocument({ data: new Uint8Array(buffer), useSystemFonts: true, isEvalSupported: false, disableFontFace: false });
         const pdf: any = await task.promise;
-        const pages: string[] = [];
+        const article: string[] = [];
+        const escape = (value: string): string => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
         for (let pageNo = 1; pageNo <= pdf.numPages; pageNo++) {
           const page = await pdf.getPage(pageNo);
-          const base = page.getViewport({ scale: 1 });
-          const viewport = page.getViewport({ scale: Math.min(1.8, Math.max(1.15, 1100 / base.width)) });
-          const canvas = document.createElement('canvas'); canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
-          const context = canvas.getContext('2d'); if (!context) throw new Error(`Could not render page ${pageNo}.`);
-          await page.render({ canvasContext: context, viewport }).promise;
-          pages.push(canvas.toDataURL('image/jpeg', 0.9)); canvas.width = 0; canvas.height = 0;
+          const content = await page.getTextContent();
+          const rows = (content.items || []).filter((item: any) => item.str && String(item.str).trim()).map((item: any) => ({ text: String(item.str).replace(/\s+/g, ' ').trim(), x: Number(item.transform && item.transform[4] || 0), y: Number(item.transform && item.transform[5] || 0), h: Math.abs(Number(item.height || 10)) })).sort((a: any,b: any) => Math.abs(b.y-a.y)>2.5 ? b.y-a.y : a.x-b.x);
+          const lines: any[] = [];
+          rows.forEach((item: any) => { const line = lines.find((candidate: any) => Math.abs(candidate.y-item.y) <= Math.max(2.5,item.h*.28)); if (!line) lines.push({y:item.y,h:item.h,text:item.text}); else line.text += `${line.text.endsWith('-')?'':' '}${item.text}`; });
+          lines.sort((a: any,b: any)=>b.y-a.y);
+          const textLines: string[] = []; let previousY: number | undefined;
+          lines.forEach((line: any)=>{const text=String(line.text).replace(/\s+/g,' ').trim();if(!text)return;const starts=/^(?:Q\d+\.|[-•●▪]|First Call:|Discovery Meetings:|Questions\/Objections)/i.test(text);const gap=previousY===undefined?999:Math.abs(previousY-line.y);if(!starts&&textLines.length&&gap<=15&&!/[.!?:]$/.test(textLines[textLines.length-1]))textLines[textLines.length-1]+=` ${text}`;else textLines.push(text);previousY=line.y;});
+          if (!textLines.length || (pageNo===1 && textLines.length<=3 && textLines.join(' ').length<90)) continue;
+          const heading = textLines.find((line: string)=>line.length<90 && !/^[-•●▪]/.test(line)) || `Section ${pageNo}`;
+          const visualOnly = textLines.length<=3 || (textLines.length<=5 && textLines.join(' ').length<150);
+          if (visualOnly) {
+            const viewport = page.getViewport({scale:1.45}); const canvas = document.createElement('canvas'); canvas.width=Math.ceil(viewport.width); canvas.height=Math.ceil(viewport.height);
+            const ctx = canvas.getContext('2d'); if (!ctx) throw new Error(`Could not render page ${pageNo}.`);
+            await page.render({canvasContext:ctx,viewport}).promise;
+            const data=ctx.getImageData(0,0,canvas.width,canvas.height).data; let minX=canvas.width,minY=canvas.height,maxX=0,maxY=0;
+            for(let y=0;y<canvas.height;y+=3) for(let x=0;x<canvas.width;x+=3){const i=(y*canvas.width+x)*4;if(data[i]<242||data[i+1]<242||data[i+2]<242){minX=Math.min(minX,x);minY=Math.min(minY,y);maxX=Math.max(maxX,x);maxY=Math.max(maxY,y);}}
+            minX=Math.max(0,minX-24);minY=Math.max(0,minY-24);maxX=Math.min(canvas.width,maxX+24);maxY=Math.min(canvas.height,maxY+24);
+            const crop=document.createElement('canvas');crop.width=Math.max(1,maxX-minX);crop.height=Math.max(1,maxY-minY);const cctx=crop.getContext('2d');if(cctx){cctx.fillStyle='#fff';cctx.fillRect(0,0,crop.width,crop.height);cctx.drawImage(canvas,minX,minY,crop.width,crop.height,0,0,crop.width,crop.height);article.push(`<section class="adminKnowledgeSection"><h2>${escape(heading)}</h2><figure><img src="${crop.toDataURL('image/jpeg',.91)}" alt="${escape(heading)}"/><figcaption>${escape(heading)}</figcaption></figure></section>`);}
+            canvas.width=0;crop.width=0;continue;
+          }
+          const blocks:string[]=[];let bullets:string[]=[];const flush=()=>{if(bullets.length){blocks.push(`<ul>${bullets.map(v=>`<li>${escape(v)}</li>`).join('')}</ul>`);bullets=[];}};
+          textLines.forEach((line:string,index:number)=>{if(/^[-•●▪]\s*/.test(line)){bullets.push(line.replace(/^[-•●▪]\s*/,''));return;}flush();if(/^(Q\d+\.|First Call:|Discovery Meetings:|Questions\/Objections)/i.test(line))blocks.push(`<h3>${escape(line)}</h3>`);else if(line.length<65&&!/[.!?]$/.test(line)&&index<3)blocks.push(`<h2>${escape(line.replace(/:$/,''))}</h2>`);else blocks.push(`<p>${escape(line)}</p>`);});flush();article.push(`<section class="adminKnowledgeSection">${blocks.join('')}</section>`);
         }
-        this.setState({ readerPages: pages, previewLoading: false });
+        this.setState({ readerHtml: article.join(''), readerPages: [], previewLoading: false });
       } else if (['docx','doc','pptx','ppt','xlsx','xls'].indexOf(ext) >= 0) {
         const escaped = file.ServerRelativeUrl.replace(/'/g, "''");
         const response = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${escaped}')/ListItemAllFields?$select=UniqueId`), 'GET');
@@ -265,7 +318,7 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
       }
     } catch (error) { this.setState({ previewLoading: false, previewError: error instanceof Error ? error.message : 'Unable to open this document.' }); }
   };
-  private closeReader = (): void => this.setState({ previewFile: undefined, previewUrl: '', previewError: '', readerPages: [] });
+  private closeReader = (): void => this.setState({ previewFile: undefined, previewUrl: '', previewError: '', readerPages: [], readerHtml: '' });
   private formatDate(value: string): string { return value ? new Date(value).toLocaleDateString() : '—'; }
   private toggleTag = (tag: string): void => { this.setState(state => ({ tags: state.tags.indexOf(tag) >= 0 ? state.tags.filter(t => t !== tag) : [...state.tags, tag] })); };
   private get scopedFiles(): IKnowledgeFile[] { return this.state.files; }
@@ -305,9 +358,9 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
       <div className={styles.topbar}><div className={styles.brandText}>{this.state.config.logoUrl ? <img src={this.state.config.logoUrl} alt="Indovance" style={{maxHeight:34,maxWidth:150,objectFit:'contain'}} /> : <strong className={styles.indovanceWordmark}>INDOVANCE</strong>}<span>KNOWLEDGE OPERATIONS</span></div><div className={styles.topSpacer} /><div className={styles.profile}><span className={styles.avatar}>{(this.props.displayName || 'A').charAt(0).toUpperCase()}</span><span><small>ADMINISTRATOR</small><strong>{this.props.displayName}</strong></span></div></div>
       <section className={styles.hero}><div className={styles.heroCopy}><div className={styles.eyebrow}>INDOVANCE · KNOWLEDGE OPERATIONS</div><h1>{this.state.config.heroTitle}</h1><p>{this.state.config.heroSubtitle}</p></div><div className={styles.heroArt}><div className={styles.heroStamp}><strong>INDOVANCE</strong><span>KNOWLEDGE HUB</span><i /></div></div></section>
       <div className={styles.sectionTitle}><div><span className={styles.kicker}>ADMIN WORKSPACE</span><h2>Knowledge operations</h2><p>Upload resources, monitor coverage and manage the knowledge repository.</p></div><button className={styles.refresh} onClick={() => this.loadFiles()}>↻ Refresh repository</button></div>
-      {this.state.isSuperAdmin && <div className={styles.adminNav}><button className={this.state.activeView === 'settings' ? styles.navActive : ''} onClick={() => this.setState({ activeView: this.state.activeView === 'settings' ? 'workspace' : 'settings' })}>⚙ Platform settings <small>Super Admin</small></button></div>}
+      {this.state.isSuperAdmin && <div className={styles.adminNav}><button className={this.state.activeView === 'settings' ? styles.navActive : ''} onClick={() => this.setState({ activeView: this.state.activeView === 'settings' ? 'workspace' : 'settings' })}>⚙ Platform settings <small>Super Admin</small></button><button className={this.state.activeView === 'insights' ? styles.navActive : ''} onClick={() => { this.setState({ activeView: 'insights' }); if (!this.state.feedbackItems.length) this.loadFeedbackInsights(); }}>▥ Feedback insights <small>Super Admin</small></button></div>}
       {this.state.message && <div className={styles.success}><b>✓</b>{this.state.message}</div>}{this.state.error && <div className={styles.error}><b>!</b>{this.state.error}</div>}
-      {this.state.activeView === 'settings' && this.state.isSuperAdmin ? this.renderSettings() : <><div className={styles.layout}>
+      {this.state.activeView === 'settings' && this.state.isSuperAdmin ? this.renderSettings() : this.state.activeView === 'insights' && this.state.isSuperAdmin ? this.renderInsights() : <><div className={styles.layout}>
         <section className={styles.uploadCard}><div className={styles.cardHead}><div className={styles.iconBadge}><span>↑</span></div><div><h3>Add to the knowledge base</h3><p>Share a useful resource with your colleagues.</p></div></div>
           <label className={styles.dropzone}><input id="kapture-admin-file" type="file" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.mp4,.mov,.wmv,.avi,.m4v,.webm" onChange={this.onFileChange} /><span className={styles.uploadGlyph}>⇧</span><strong>{this.state.selectedFiles.length ? `${this.state.selectedFiles.length} files selected` : 'Choose files to upload'}</strong><small>{this.state.selectedFiles.length ? `${this.state.selectedFiles.slice(0, 3).map(f => f.name).join(', ')}${this.state.selectedFiles.length > 3 ? ` and ${this.state.selectedFiles.length - 3} more` : ''}` : 'Select multiple documents or videos in one batch'}</small><em>Browse files</em></label>
           <div className={styles.formGrid}><label className={styles.field}>Department<select value={this.state.department} onChange={e => this.setState({ department: e.target.value, subDepartment: '' })}><option value="">Select department</option>{DEPARTMENTS.filter(d => this.state.isSuperAdmin || this.state.allowedDepartments.indexOf(d) >= 0).map(d => <option key={d} value={d}>{d}</option>)}</select></label>
@@ -326,7 +379,7 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
       </div>
       <section className={styles.analytics}><div className={styles.analyticsHeading}><div><span className={styles.kicker}>REPOSITORY INSIGHTS</span><h2>Knowledge coverage</h2><p>Live counts calculated from each document’s repository folder path.</p></div><div className={styles.totalMetric}><strong>{this.scopedFiles.length}</strong><span>TOTAL DOCUMENTS</span></div></div><div className={styles.analyticsGrid}><div className={styles.analyticsCard}><h3>Documents by department</h3><p>Where organisational knowledge is currently stored</p>{this.departmentStats.map(item => <div className={styles.statRow} key={item.name}><div><span>{item.name}</span><b>{item.count}</b></div><div className={styles.barTrack}><i style={{ width: `${(item.count / maxDept) * 100}%` }} /></div></div>)}</div><div className={styles.analyticsCard}><h3>Documents by category</h3><p>Content mix across the repository</p>{this.categoryStats.map(item => <div className={styles.statRow} key={item.name}><div><span>{item.name}</span><b>{item.count}</b></div><div className={styles.barTrack}><i style={{ width: `${(item.count / maxCat) * 100}%` }} /></div></div>)}</div><div className={styles.analyticsCard}><h3>Operations capabilities</h3><p>Knowledge coverage across Operations sub-departments</p>{this.operationsStats.map(item => <div className={styles.statRow} key={item.name}><div><span>{item.name}</span><b>{item.count}</b></div><div className={styles.barTrack}><i style={{ width: `${(item.count / maxOps) * 100}%` }} /></div></div>)}</div></div><div className={styles.analyticsNote}>Department, sub-department and category counts are inferred from folder locations. Descriptions and selected tags are stored in a small application index file in the repository root.</div></section>
       </>}
-      {this.state.previewFile && <div className={styles.readerShell}><header className={styles.readerHeader}><button className={styles.refresh} onClick={this.closeReader}>← Back to repository</button><div><strong>{this.state.previewFile.Name}</strong><small>INDOVANCE KNOWLEDGE HUB · DOCUMENT READER</small></div><button className={styles.refresh} onClick={this.closeReader}>Close ✕</button></header><main className={styles.readerContent}>{this.state.previewLoading ? <div className={styles.empty}>Preparing your document…</div> : this.state.previewError ? <div className={styles.error}>{this.state.previewError}</div> : this.state.readerPages.length ? <div className={styles.readerPdf}>{this.state.readerPages.map((src,index)=><section key={index}><span>PAGE {index+1} OF {this.state.readerPages.length}</span><img src={src} alt={`Original PDF page ${index+1}`} /></section>)}</div> : this.state.previewUrl ? <iframe title={this.state.previewFile.Name} src={this.state.previewUrl} /> : null}</main></div>}<footer className={styles.footer}><span>INDOVANCE <b>·</b> KNOWLEDGE OPERATIONS</span><span>Built for sharing what we know.</span></footer>
+      {this.state.previewFile && <div className={styles.readerShell}><header className={styles.readerHeader}><button className={styles.refresh} onClick={this.closeReader}>← Back to repository</button><div><strong>{this.state.previewFile.Name}</strong><small>INDOVANCE KNOWLEDGE HUB · DOCUMENT READER</small></div><button className={styles.refresh} onClick={this.closeReader}>Close ✕</button></header><main className={styles.readerContent}>{this.state.previewLoading ? <div className={styles.empty}>Preparing your document…</div> : this.state.previewError ? <div className={styles.error}>{this.state.previewError}</div> : this.state.readerHtml ? <article className={styles.readerArticle} dangerouslySetInnerHTML={{ __html: this.state.readerHtml }} /> : this.state.readerPages.length ? <div className={styles.readerPdf}>{this.state.readerPages.map((src,index)=><section key={index}><span>PAGE {index+1} OF {this.state.readerPages.length}</span><img src={src} alt={`Original PDF page ${index+1}`} /></section>)}</div> : this.state.previewUrl ? <iframe title={this.state.previewFile.Name} src={this.state.previewUrl} /> : null}</main></div>}<footer className={styles.footer}><span>INDOVANCE <b>·</b> KNOWLEDGE OPERATIONS</span><span>Built for sharing what we know.</span></footer>
     </div>;
   }
 }

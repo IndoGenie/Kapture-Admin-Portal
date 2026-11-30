@@ -1,4 +1,4 @@
-# Kapture Admin Portal SPFx — v0.4.5.0
+# Kapture Admin Portal SPFx — v0.4.8.0
 
 Super Admin platform-settings release based on v0.4.4.0. Existing SharePoint solution ID, web-part ID, repository folder and `_KaptureIndex.json` upload workflow are preserved.
 
@@ -48,3 +48,18 @@ Note: department-level security must also be enforced through SharePoint folder 
 ## v0.4.6.2 changes
 
 In-portal PDF reader: removed the separate Preview action; selecting a document opens a full-viewport Kapture reader. PDFs are rendered page-for-page with PDF.js. Existing repository, index, configuration and role checks retained.
+
+## v0.4.7.0 — Knowledge article reader
+The Admin Portal PDF reader now uses the same text-first article approach as the Employee Wiki: structured source text plus cropped visual assets for image-led pages, rendered inside the portal. The original SharePoint PDF remains unchanged.
+
+
+## v0.4.8.0 — Feedback & content insights
+- Adds a Super Admin-only Feedback insights workspace.
+- Reads employee feedback from the SharePoint `KaptureFeedback` list.
+- Shows total ratings, positive and improvement responses, positive-rating percentage, distinct articles rated, article-level breakdown, monthly response trend and recent feedback comments.
+- Does not claim to measure page views, unique visitors, search activity or reading completion; those events are not currently instrumented.
+- If the feedback list is missing or permissions are insufficient, the dashboard displays an explicit setup/access message.
+- Existing solution ID, web-part ID, repository folder, `_KaptureIndex.json` and `_KaptureConfig.json` workflows are retained.
+
+### Feedback list dependency
+Create the `KaptureFeedback` SharePoint list on the existing Kapture site before using the dashboard. Required columns: `Title` (default), `ArticlePath` (single line), `ArticleTitle` (single line), `Vote` (single line; `yes` or `no`), `Comments` (multiple lines), `UserEmail` (single line), `Department` (single line), and `Category` (single line). Employees need Add Items permission; authorised Super Admins need read access to all items. Configure item-level permissions so employees cannot read other employees’ feedback. See `SHAREPOINT-DATA-SETUP-v0.4.8.0.md`.

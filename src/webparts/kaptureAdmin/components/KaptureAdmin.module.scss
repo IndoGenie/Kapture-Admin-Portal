@@ -49,3 +49,14 @@
 /* v0.4.6.2 — immersive in-portal document reader */
 .readerShell{position:fixed;inset:0;z-index:20000;background:#f3f5f8;display:flex;flex-direction:column;color:#202938;font-family:'Segoe UI',Arial,sans-serif}.readerHeader{height:76px;flex:0 0 76px;display:flex;align-items:center;gap:22px;padding:0 30px;background:#fff;border-bottom:1px solid #e5e9ef;box-shadow:0 3px 14px rgba(20,35,55,.05)}.readerHeader>div{min-width:0;flex:1}.readerHeader strong,.readerHeader small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.readerHeader strong{font-size:14px;color:#26364b}.readerHeader small{margin-top:4px;font-size:8px;letter-spacing:1.4px;color:#8a95a5}.readerContent{flex:1;min-height:0;overflow:auto;padding:28px 20px 60px}.readerContent iframe{display:block;width:min(1200px,100%);height:calc(100vh - 150px);margin:0 auto;border:0;border-radius:10px;background:#fff;box-shadow:0 8px 30px rgba(20,35,55,.08)}.readerPdf{width:min(1120px,100%);margin:0 auto;display:flex;flex-direction:column;gap:24px}.readerPdf section{padding:12px;background:#fff;border:1px solid #e2e7ee;border-radius:12px;box-shadow:0 8px 26px rgba(24,39,58,.07)}.readerPdf section span{display:block;padding:4px 6px 10px;font-size:9px;letter-spacing:1.2px;font-weight:800;color:#7b8797}.readerPdf img{display:block;width:100%;height:auto;border:1px solid #e5e7eb;background:#fff}.fileNameButton:hover{text-decoration:underline}.openLink{font-size:9px;color:#8b95a4;white-space:nowrap}
 @media(max-width:640px){.readerHeader{height:64px;flex-basis:64px;padding:0 12px;gap:8px}.readerHeader strong{font-size:11px}.readerHeader .refresh{padding:8px;font-size:9px}.readerContent{padding:12px 8px 35px}}
+
+/* Knowledge article reader shared visual language with Employee Wiki */
+.readerArticle { width:min(100%,1040px); margin:0 auto; padding:34px clamp(22px,5vw,64px) 70px; background:#fff; color:#303846; box-sizing:border-box; }
+.readerArticle .adminKnowledgeSection { margin:0 0 38px; }
+.readerArticle h2 { margin:30px 0 14px; color:#252d38; font-size:clamp(21px,2.2vw,27px); line-height:1.25; letter-spacing:-.4px; }
+.readerArticle h3 { margin:24px 0 10px; color:#303a49; font-size:17px; line-height:1.4; }
+.readerArticle p,.readerArticle li { color:#4d5865; font-size:14px; line-height:1.85; }
+.readerArticle ul { padding-left:24px; margin:12px 0 24px; }
+.readerArticle figure { margin:22px 0 30px; text-align:center; }
+.readerArticle figure img { display:block; width:auto; max-width:100%; max-height:660px; height:auto; object-fit:contain; margin:0 auto; border:1px solid #e8ebef; border-radius:12px; box-shadow:0 12px 32px rgba(25,39,58,.09); }
+.readerArticle figcaption { margin:10px auto 0; color:#8993a1; font-size:11px; }
