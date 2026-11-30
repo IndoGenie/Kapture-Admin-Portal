@@ -43,3 +43,8 @@ Note: department-level security must also be enforced through SharePoint folder 
 - Department coverage analytics now calculate from all repository documents visible to the signed-in user.
 - Removed the redundant Document workspace navigation button because the document workspace is already the default screen. Platform Settings remains available only to recognised Super Admins.
 - Normalised SharePoint group title matching for Super Admin and Department Admin recognition.
+
+
+## v0.4.6.2 changes
+
+In-portal PDF reader: removed the separate Preview action; selecting a document opens a full-viewport Kapture reader. PDFs are rendered page-for-page with PDF.js. Existing repository, index, configuration and role checks retained.

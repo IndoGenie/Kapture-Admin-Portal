@@ -1,4 +1,6 @@
 import * as React from 'react';
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf';
+import pdfjsWorker from 'pdfjs-dist/legacy/build/pdf.worker.entry';
 import { SPHttpClient, SPHttpClientResponse } from '@microsoft/sp-http';
 import { IKaptureAdminProps, IKnowledgeFile } from './IKaptureAdminProps';
 import styles from './KaptureAdmin.module.scss';
@@ -13,13 +15,13 @@ const DEFAULT_CONFIG: IKaptureConfig = { primaryColor: '#e33237', accentColor: '
 interface IState {
   activeView: 'workspace' | 'settings'; isSuperAdmin: boolean; allowedDepartments: string[]; canUpload: boolean; configLoading: boolean; configSaving: boolean; config: IKaptureConfig; configMessage: string;
   files: IKnowledgeFile[]; loading: boolean; uploading: boolean; message: string; error: string;
-  selectedFile?: File; selectedFiles: File[]; failedFiles: File[]; uploadProgress: string; page: number; pageSize: number; previewFile?: IKnowledgeFile; previewUrl: string; previewLoading: boolean; previewError: string; department: string; subDepartment: string; category: string; description: string; tags: string[]; search: string; filterDepartment: string; filterCategory: string; manifest: { [name: string]: { department: string; subDepartment: string; category: string; description: string; tags: string } };
+  selectedFile?: File; selectedFiles: File[]; failedFiles: File[]; uploadProgress: string; page: number; pageSize: number; previewFile?: IKnowledgeFile; previewUrl: string; previewLoading: boolean; previewError: string; readerPages: string[]; department: string; subDepartment: string; category: string; description: string; tags: string[]; search: string; filterDepartment: string; filterCategory: string; manifest: { [name: string]: { department: string; subDepartment: string; category: string; description: string; tags: string } };
 }
 
 export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IState> {
   constructor(props: IKaptureAdminProps) {
     super(props);
-    this.state = { activeView: 'workspace', isSuperAdmin: false, allowedDepartments: [], canUpload: false, configLoading: true, configSaving: false, config: { ...DEFAULT_CONFIG }, configMessage: '', files: [], loading: true, uploading: false, message: '', error: '', selectedFiles: [], failedFiles: [], uploadProgress: '', page: 1, pageSize: 8, previewUrl: '', previewLoading: false, previewError: '', department: '', subDepartment: '', category: '', description: '', tags: [], search: '', filterDepartment: '', filterCategory: '', manifest: {} };
+    this.state = { activeView: 'workspace', isSuperAdmin: false, allowedDepartments: [], canUpload: false, configLoading: true, configSaving: false, config: { ...DEFAULT_CONFIG }, configMessage: '', files: [], loading: true, uploading: false, message: '', error: '', selectedFiles: [], failedFiles: [], uploadProgress: '', page: 1, pageSize: 8, previewUrl: '', previewLoading: false, previewError: '', readerPages: [], department: '', subDepartment: '', category: '', description: '', tags: [], search: '', filterDepartment: '', filterCategory: '', manifest: {} };
   }
   public componentDidMount(): void { this.initialize(); }
   private async initialize(): Promise<void> { await this.loadAdminSettings(); await this.loadFiles(); }
@@ -226,22 +228,44 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
   }
   private async upload(): Promise<void> { return this.uploadBatch(); }
   private openPreview = async (file: IKnowledgeFile): Promise<void> => {
-    this.setState({ previewFile: file, previewUrl: '', previewLoading: true, previewError: '' });
+    this.setState({ previewFile: file, previewUrl: '', previewLoading: true, previewError: '', readerPages: [] });
     const ext = (file.Name.split('.').pop() || '').toLowerCase();
     try {
-      if (['docx','doc','pptx','ppt','xlsx','xls'].indexOf(ext) >= 0) {
+      if (ext === 'pdf') {
+        const escaped = file.ServerRelativeUrl.replace(/'/g, "''");
+        const response = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${escaped}')/$value`), 'GET');
+        if (!response.ok) throw new Error(`Could not load this PDF (${response.status}).`);
+        const buffer = await response.arrayBuffer();
+        const importedPdf: any = pdfjsLib as any;
+        const pdfjs: any = importedPdf && importedPdf.getDocument ? importedPdf : (importedPdf.default || importedPdf);
+        if (!pdfjs || typeof pdfjs.getDocument !== 'function' || !pdfjs.GlobalWorkerOptions) throw new Error('The in-portal PDF reader could not initialise.');
+        pdfjs.GlobalWorkerOptions.workerSrc = pdfjsWorker as any;
+        const task: any = pdfjs.getDocument({ data: new Uint8Array(buffer), useSystemFonts: true, isEvalSupported: false, disableFontFace: false });
+        const pdf: any = await task.promise;
+        const pages: string[] = [];
+        for (let pageNo = 1; pageNo <= pdf.numPages; pageNo++) {
+          const page = await pdf.getPage(pageNo);
+          const base = page.getViewport({ scale: 1 });
+          const viewport = page.getViewport({ scale: Math.min(1.8, Math.max(1.15, 1100 / base.width)) });
+          const canvas = document.createElement('canvas'); canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
+          const context = canvas.getContext('2d'); if (!context) throw new Error(`Could not render page ${pageNo}.`);
+          await page.render({ canvasContext: context, viewport }).promise;
+          pages.push(canvas.toDataURL('image/jpeg', 0.9)); canvas.width = 0; canvas.height = 0;
+        }
+        this.setState({ readerPages: pages, previewLoading: false });
+      } else if (['docx','doc','pptx','ppt','xlsx','xls'].indexOf(ext) >= 0) {
         const escaped = file.ServerRelativeUrl.replace(/'/g, "''");
         const response = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${escaped}')/ListItemAllFields?$select=UniqueId`), 'GET');
-        if (!response.ok) throw new Error(`Could not prepare Office preview (${response.status}).`);
-        const item = await response.json();
-        const uniqueId = String(item.UniqueId || '').replace(/[{}]/g, '');
-        if (!uniqueId) throw new Error('SharePoint did not return a document identifier for the preview.');
+        if (!response.ok) throw new Error(`Could not prepare this Office document (${response.status}).`);
+        const item = await response.json(); const uniqueId = String(item.UniqueId || '').replace(/[{}]/g, '');
+        if (!uniqueId) throw new Error('SharePoint did not return a document identifier.');
         this.setState({ previewUrl: `${this.props.siteUrl}/_layouts/15/Doc.aspx?sourcedoc=%7B${uniqueId}%7D&action=embedview`, previewLoading: false });
       } else {
         this.setState({ previewUrl: file.ServerRelativeUrl, previewLoading: false });
       }
     } catch (error) { this.setState({ previewLoading: false, previewError: error instanceof Error ? error.message : 'Unable to open this document.' }); }
   };
+  private closeReader = (): void => this.setState({ previewFile: undefined, previewUrl: '', previewError: '', readerPages: [] });
   private formatDate(value: string): string { return value ? new Date(value).toLocaleDateString() : '—'; }
   private toggleTag = (tag: string): void => { this.setState(state => ({ tags: state.tags.indexOf(tag) >= 0 ? state.tags.filter(t => t !== tag) : [...state.tags, tag] })); };
   private get scopedFiles(): IKnowledgeFile[] { return this.state.files; }
@@ -296,13 +320,13 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
         </section>
         <section className={styles.libraryCard}><div className={styles.libraryHead}><div><span className={styles.kicker}>YOUR CONTENT</span><h3>Repository documents</h3><p>Files stored in the knowledge repository.</p></div><div className={styles.count}>{this.scopedFiles.length}<small>FILES</small></div></div>
           <div className={styles.searchBox}><span>⌕</span><input value={this.state.search} onChange={e => this.setState({ search: e.target.value, page: 1 })} placeholder="Search documents by name…" /></div><div style={{display:'flex',gap:8,margin:'10px 0',flexWrap:'wrap'}}><select aria-label="Filter department" value={this.state.filterDepartment} onChange={e=>this.setState({filterDepartment:e.target.value,page:1})}><option value="">All departments</option>{DEPARTMENTS.map(d=><option key={d} value={d}>{d}</option>)}</select><select aria-label="Filter category" value={this.state.filterCategory} onChange={e=>this.setState({filterCategory:e.target.value,page:1})}><option value="">All categories</option>{CATEGORIES.map(c=><option key={c} value={c}>{c}</option>)}</select></div>
-          {this.state.loading ? <div className={styles.empty}>Loading repository…</div> : this.visibleFiles.length === 0 ? <div className={styles.empty}><span>▤</span><strong>{this.scopedFiles.length ? 'No matching documents' : 'Your knowledge library is ready'}</strong><small>{this.scopedFiles.length ? 'Try another search term.' : 'Your uploaded resources will appear here.'}</small></div> : <div className={styles.fileList}>{this.visibleFiles.slice((this.state.page-1)*this.state.pageSize,this.state.page*this.state.pageSize).map(file => <div className={styles.file} key={file.ServerRelativeUrl}><div className={styles.fileIcon}>{file.Name.toLowerCase().match(/\.(mp4|mov|wmv|avi|m4v|webm)$/) ? '▶' : 'DOC'}</div><div className={styles.fileInfo}><strong><button type="button" className={styles.fileNameButton} onClick={()=>this.openPreview(file)}>{file.Name}</button></strong><span>Modified {this.formatDate(file.TimeLastModified)} · {Math.max(1, Math.round(Number(file.Length || 0) / 1024))} KB</span></div><button type="button" onClick={()=>this.openPreview(file)} className={styles.openLink}>Preview ↗</button></div>)}</div>}
+          {this.state.loading ? <div className={styles.empty}>Loading repository…</div> : this.visibleFiles.length === 0 ? <div className={styles.empty}><span>▤</span><strong>{this.scopedFiles.length ? 'No matching documents' : 'Your knowledge library is ready'}</strong><small>{this.scopedFiles.length ? 'Try another search term.' : 'Your uploaded resources will appear here.'}</small></div> : <div className={styles.fileList}>{this.visibleFiles.slice((this.state.page-1)*this.state.pageSize,this.state.page*this.state.pageSize).map(file => <div className={styles.file} key={file.ServerRelativeUrl}><div className={styles.fileIcon}>{file.Name.toLowerCase().match(/\.(mp4|mov|wmv|avi|m4v|webm)$/) ? '▶' : 'DOC'}</div><div className={styles.fileInfo}><strong><button type="button" className={styles.fileNameButton} onClick={()=>this.openPreview(file)}>{file.Name}</button></strong><span>Modified {this.formatDate(file.TimeLastModified)} · {Math.max(1, Math.round(Number(file.Length || 0) / 1024))} KB</span></div><span className={styles.openLink}>Open document →</span></div>)}</div>}
           {this.visibleFiles.length > this.state.pageSize && <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'12px 0'}}><span style={{fontSize:12,color:'#64748b'}}>Showing {(this.state.page-1)*this.state.pageSize+1}–{Math.min(this.state.page*this.state.pageSize,this.visibleFiles.length)} of {this.visibleFiles.length}</span><div style={{display:'flex',gap:8}}><button className={styles.refresh} disabled={this.state.page===1} onClick={()=>this.setState({page:this.state.page-1})}>Previous</button><button className={styles.refresh} disabled={this.state.page*this.state.pageSize>=this.visibleFiles.length} onClick={()=>this.setState({page:this.state.page+1})}>Next</button></div></div>}<div className={styles.libraryFoot}><span className={styles.liveDot} /> Repository contents loaded</div>
         </section>
       </div>
       <section className={styles.analytics}><div className={styles.analyticsHeading}><div><span className={styles.kicker}>REPOSITORY INSIGHTS</span><h2>Knowledge coverage</h2><p>Live counts calculated from each document’s repository folder path.</p></div><div className={styles.totalMetric}><strong>{this.scopedFiles.length}</strong><span>TOTAL DOCUMENTS</span></div></div><div className={styles.analyticsGrid}><div className={styles.analyticsCard}><h3>Documents by department</h3><p>Where organisational knowledge is currently stored</p>{this.departmentStats.map(item => <div className={styles.statRow} key={item.name}><div><span>{item.name}</span><b>{item.count}</b></div><div className={styles.barTrack}><i style={{ width: `${(item.count / maxDept) * 100}%` }} /></div></div>)}</div><div className={styles.analyticsCard}><h3>Documents by category</h3><p>Content mix across the repository</p>{this.categoryStats.map(item => <div className={styles.statRow} key={item.name}><div><span>{item.name}</span><b>{item.count}</b></div><div className={styles.barTrack}><i style={{ width: `${(item.count / maxCat) * 100}%` }} /></div></div>)}</div><div className={styles.analyticsCard}><h3>Operations capabilities</h3><p>Knowledge coverage across Operations sub-departments</p>{this.operationsStats.map(item => <div className={styles.statRow} key={item.name}><div><span>{item.name}</span><b>{item.count}</b></div><div className={styles.barTrack}><i style={{ width: `${(item.count / maxOps) * 100}%` }} /></div></div>)}</div></div><div className={styles.analyticsNote}>Department, sub-department and category counts are inferred from folder locations. Descriptions and selected tags are stored in a small application index file in the repository root.</div></section>
       </>}
-      {this.state.previewFile && <div role="dialog" aria-modal="true" aria-label="Document preview" style={{position:'fixed',inset:0,zIndex:10000,background:'rgba(15,23,42,.72)',display:'flex',alignItems:'center',justifyContent:'center',padding:20}}><div style={{background:'#fff',width:'min(1200px,96vw)',height:'min(850px,92vh)',borderRadius:14,overflow:'hidden',display:'flex',flexDirection:'column'}}><div style={{padding:'12px 18px',display:'flex',justifyContent:'space-between',alignItems:'center',borderBottom:'1px solid #e2e8f0'}}><strong>{this.state.previewFile.Name}</strong><button className={styles.refresh} onClick={()=>this.setState({previewFile:undefined,previewUrl:'',previewError:''})}>Close preview ✕</button></div>{this.state.previewLoading ? <div className={styles.empty}>Preparing document preview…</div> : this.state.previewError ? <div className={styles.error}>{this.state.previewError}</div> : <iframe title={this.state.previewFile.Name} src={this.state.previewUrl} style={{border:0,width:'100%',height:'100%'}} />}</div></div>}<footer className={styles.footer}><span>INDOVANCE <b>·</b> KNOWLEDGE OPERATIONS</span><span>Built for sharing what we know.</span></footer>
+      {this.state.previewFile && <div className={styles.readerShell}><header className={styles.readerHeader}><button className={styles.refresh} onClick={this.closeReader}>← Back to repository</button><div><strong>{this.state.previewFile.Name}</strong><small>INDOVANCE KNOWLEDGE HUB · DOCUMENT READER</small></div><button className={styles.refresh} onClick={this.closeReader}>Close ✕</button></header><main className={styles.readerContent}>{this.state.previewLoading ? <div className={styles.empty}>Preparing your document…</div> : this.state.previewError ? <div className={styles.error}>{this.state.previewError}</div> : this.state.readerPages.length ? <div className={styles.readerPdf}>{this.state.readerPages.map((src,index)=><section key={index}><span>PAGE {index+1} OF {this.state.readerPages.length}</span><img src={src} alt={`Original PDF page ${index+1}`} /></section>)}</div> : this.state.previewUrl ? <iframe title={this.state.previewFile.Name} src={this.state.previewUrl} /> : null}</main></div>}<footer className={styles.footer}><span>INDOVANCE <b>·</b> KNOWLEDGE OPERATIONS</span><span>Built for sharing what we know.</span></footer>
     </div>;
   }
 }
