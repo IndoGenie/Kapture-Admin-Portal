@@ -25,3 +25,13 @@ npx gulp clean
 npx gulp bundle --ship
 npx gulp package-solution --ship
 ```
+
+## v0.4.6.0 update
+- Renamed the Workspace navigation to Document workspace to clarify its purpose.
+- Added clickable document names; filename and Preview open the same in-portal preview panel.
+- Replaced the SharePoint `?web=1` dialog launch with an embedded PDF/file view and the SharePoint Office `Doc.aspx?action=embedview` experience for Word, Excel and PowerPoint files.
+- Added font-family and hero-alignment settings to the shared portal configuration.
+- Added group-based Department Admin recognition using `Kapture Admins - <Department>` group names, restricted department choices and upload metadata validation, and scoped repository browsing to assigned departments.
+- Retained the existing `_KaptureIndex.json` metadata workflow and `_KaptureConfig.json` settings store.
+
+Note: department-level security must also be enforced through SharePoint folder permissions. Client-side role checks are not a substitute for SharePoint permissions. A full SPFx production build must be run by GitHub Actions; local dependency installation was unavailable in this environment.
