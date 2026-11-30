@@ -35,3 +35,11 @@ npx gulp package-solution --ship
 - Retained the existing `_KaptureIndex.json` metadata workflow and `_KaptureConfig.json` settings store.
 
 Note: department-level security must also be enforced through SharePoint folder permissions. Client-side role checks are not a substitute for SharePoint permissions. A full SPFx production build must be run by GitHub Actions; local dependency installation was unavailable in this environment.
+
+
+## v0.4.6.1 correction
+- Repository browsing no longer filters department folders based on application group membership. Users see the documents SharePoint permissions allow them to read; SharePoint folder permissions remain the security boundary.
+- Department upload eligibility remains restricted to Super Admins and recognised Department Admin groups.
+- Department coverage analytics now calculate from all repository documents visible to the signed-in user.
+- Removed the redundant Document workspace navigation button because the document workspace is already the default screen. Platform Settings remains available only to recognised Super Admins.
+- Normalised SharePoint group title matching for Super Admin and Department Admin recognition.

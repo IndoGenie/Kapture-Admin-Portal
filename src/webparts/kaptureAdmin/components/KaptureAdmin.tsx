@@ -33,9 +33,10 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
       let departments: string[] = [];
       if (groupsResponse.ok) {
         const groups = await groupsResponse.json();
-        const titles: string[] = (groups.value || []).map((g: any) => String(g.Title || ''));
-        allowed = allowed || titles.some((title: string) => title.toLowerCase() === 'kapture super admins');
-        departments = titles.filter((title: string) => title.toLowerCase().indexOf('kapture admins - ') === 0).map((title: string) => title.substring('Kapture Admins - '.length)).filter((department: string) => DEPARTMENTS.indexOf(department) >= 0);
+        const titles: string[] = (groups.value || []).map((g: any) => String(g.Title || '').trim());
+        const normalisedTitles = titles.map((title: string) => title.toLocaleLowerCase());
+        allowed = allowed || normalisedTitles.indexOf('kapture super admins') >= 0;
+        departments = titles.filter((title: string) => title.toLocaleLowerCase().indexOf('kapture admins - ') === 0).map((title: string) => title.substring('Kapture Admins - '.length).trim()).filter((department: string) => DEPARTMENTS.some(d => d.toLocaleLowerCase() === department.toLocaleLowerCase())).map((department: string) => DEPARTMENTS.filter(d => d.toLocaleLowerCase() === department.toLocaleLowerCase())[0]);
       }
       this.setState({ isSuperAdmin: allowed, allowedDepartments: departments, canUpload: allowed || departments.length > 0, department: departments.length === 1 && !allowed ? departments[0] : '' });
       const root = this.props.repositoryFolder.replace(/\/$/, '');
@@ -136,7 +137,9 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
     const folders = await this.readPagedCollection(this.api(`${base}/Folders?$select=Name,ServerRelativeUrl`));
     for (const folder of folders) {
       if (!folder.Name || folder.Name === 'Forms' || !folder.ServerRelativeUrl) continue;
-      if (folderPath.replace(/\/$/, '') === this.props.repositoryFolder.replace(/\/$/, '') && !this.state.isSuperAdmin && this.state.allowedDepartments.indexOf(folder.Name) < 0) continue;
+      // Repository discovery is intentionally independent of upload-role membership.
+      // SharePoint folder permissions determine which files the signed-in user can read.
+      // Department role checks remain enforced by the upload form and uploadBatch().
       await this.collectFolderFiles(folder.ServerRelativeUrl, output);
     }
   }
@@ -241,8 +244,8 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
   };
   private formatDate(value: string): string { return value ? new Date(value).toLocaleDateString() : '—'; }
   private toggleTag = (tag: string): void => { this.setState(state => ({ tags: state.tags.indexOf(tag) >= 0 ? state.tags.filter(t => t !== tag) : [...state.tags, tag] })); };
-  private get scopedFiles(): IKnowledgeFile[] { return this.state.isSuperAdmin ? this.state.files : this.state.files.filter(f => this.state.allowedDepartments.indexOf(f.Department || '') >= 0); }
-  private get departmentStats(): { name: string; count: number }[] { return DEPARTMENTS.filter(name => this.state.isSuperAdmin || this.state.allowedDepartments.indexOf(name) >= 0).map(name => ({ name, count: this.scopedFiles.filter(f => f.Department === name).length })).sort((a,b) => b.count-a.count); }
+  private get scopedFiles(): IKnowledgeFile[] { return this.state.files; }
+  private get departmentStats(): { name: string; count: number }[] { return DEPARTMENTS.map(name => ({ name, count: this.scopedFiles.filter(f => f.Department === name).length })).sort((a,b) => b.count-a.count); }
   private get categoryStats(): { name: string; count: number }[] { return CATEGORIES.map(name => ({ name, count: this.scopedFiles.filter(f => f.Category === name).length })).sort((a,b) => b.count-a.count); }
   private get operationsStats(): { name: string; count: number }[] { return OPERATIONS.map(name => ({ name, count: this.scopedFiles.filter(f => f.Department === 'Operations' && f.SubDepartment === name).length })).sort((a,b) => b.count-a.count); }
   private get visibleFiles(): IKnowledgeFile[] { const term = this.state.search.toLowerCase(); return this.scopedFiles.filter(f => f.Name.toLowerCase().indexOf(term) >= 0 && (!this.state.filterDepartment || f.Department === this.state.filterDepartment) && (!this.state.filterCategory || f.Category === this.state.filterCategory)); }
@@ -278,7 +281,7 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
       <div className={styles.topbar}><div className={styles.brandText}>{this.state.config.logoUrl ? <img src={this.state.config.logoUrl} alt="Indovance" style={{maxHeight:34,maxWidth:150,objectFit:'contain'}} /> : <strong className={styles.indovanceWordmark}>INDOVANCE</strong>}<span>KNOWLEDGE OPERATIONS</span></div><div className={styles.topSpacer} /><div className={styles.profile}><span className={styles.avatar}>{(this.props.displayName || 'A').charAt(0).toUpperCase()}</span><span><small>ADMINISTRATOR</small><strong>{this.props.displayName}</strong></span></div></div>
       <section className={styles.hero}><div className={styles.heroCopy}><div className={styles.eyebrow}>INDOVANCE · KNOWLEDGE OPERATIONS</div><h1>{this.state.config.heroTitle}</h1><p>{this.state.config.heroSubtitle}</p></div><div className={styles.heroArt}><div className={styles.heroStamp}><strong>INDOVANCE</strong><span>KNOWLEDGE HUB</span><i /></div></div></section>
       <div className={styles.sectionTitle}><div><span className={styles.kicker}>ADMIN WORKSPACE</span><h2>Knowledge operations</h2><p>Upload resources, monitor coverage and manage the knowledge repository.</p></div><button className={styles.refresh} onClick={() => this.loadFiles()}>↻ Refresh repository</button></div>
-      <div className={styles.adminNav}><button className={this.state.activeView === 'workspace' ? styles.navActive : ''} onClick={() => this.setState({ activeView: 'workspace' })}>Document workspace</button>{this.state.isSuperAdmin && <button className={this.state.activeView === 'settings' ? styles.navActive : ''} onClick={() => this.setState({ activeView: 'settings' })}>⚙ Platform settings <small>Super Admin</small></button>}</div>
+      {this.state.isSuperAdmin && <div className={styles.adminNav}><button className={this.state.activeView === 'settings' ? styles.navActive : ''} onClick={() => this.setState({ activeView: this.state.activeView === 'settings' ? 'workspace' : 'settings' })}>⚙ Platform settings <small>Super Admin</small></button></div>}
       {this.state.message && <div className={styles.success}><b>✓</b>{this.state.message}</div>}{this.state.error && <div className={styles.error}><b>!</b>{this.state.error}</div>}
       {this.state.activeView === 'settings' && this.state.isSuperAdmin ? this.renderSettings() : <><div className={styles.layout}>
         <section className={styles.uploadCard}><div className={styles.cardHead}><div className={styles.iconBadge}><span>↑</span></div><div><h3>Add to the knowledge base</h3><p>Share a useful resource with your colleagues.</p></div></div>
