@@ -1,4 +1,4 @@
-# Kapture Admin Portal SPFx — v0.4.8.0
+# Kapture Admin Portal SPFx — v0.5.0.0
 
 Super Admin platform-settings release based on v0.4.4.0. Existing SharePoint solution ID, web-part ID, repository folder and `_KaptureIndex.json` upload workflow are preserved.
 
@@ -55,11 +55,33 @@ The Admin Portal PDF reader now uses the same text-first article approach as the
 
 ## v0.4.8.0 — Feedback & content insights
 - Adds a Super Admin-only Feedback insights workspace.
-- Reads employee feedback from the SharePoint `KaptureFeedback` list.
+- Reads employee feedback from the SharePoint `KaptureWikiFeedback` list.
 - Shows total ratings, positive and improvement responses, positive-rating percentage, distinct articles rated, article-level breakdown, monthly response trend and recent feedback comments.
 - Does not claim to measure page views, unique visitors, search activity or reading completion; those events are not currently instrumented.
 - If the feedback list is missing or permissions are insufficient, the dashboard displays an explicit setup/access message.
 - Existing solution ID, web-part ID, repository folder, `_KaptureIndex.json` and `_KaptureConfig.json` workflows are retained.
 
 ### Feedback list dependency
-Create the `KaptureFeedback` SharePoint list on the existing Kapture site before using the dashboard. Required columns: `Title` (default), `ArticlePath` (single line), `ArticleTitle` (single line), `Vote` (single line; `yes` or `no`), `Comments` (multiple lines), `UserEmail` (single line), `Department` (single line), and `Category` (single line). Employees need Add Items permission; authorised Super Admins need read access to all items. Configure item-level permissions so employees cannot read other employees’ feedback. See `SHAREPOINT-DATA-SETUP-v0.4.8.0.md`.
+Use the existing `KaptureWikiFeedback` SharePoint list on the existing Kapture site before using the dashboard. Required columns: `Title` (default), `ArticlePath` (single line), `ArticleTitle` (single line), `Vote` (single line; `yes` or `no`), `Comments` (multiple lines), `UserEmail` (single line), `Department` (single line), and `Category` (single line). Employees need Add Items permission; authorised Super Admins need read access to all items. Configure item-level permissions so employees cannot read other employees’ feedback. See `SHAREPOINT-DATA-SETUP-v0.4.8.0.md`.
+
+
+## v0.5.0.0 — Consolidated Admin Portal update
+- Adds custom upload tags; values are saved in `_KaptureIndex.json` and rediscovered from indexed document metadata for later uploads.
+- Makes repository document cards a single click target.
+- Adds collection and synonym management to Super Admin Platform Settings, using `_KaptureConfig.json` fields supported by the Employee Wiki.
+- Adds Back to Workspace navigation to Feedback Insights.
+- Adds 10-row pagination to article-level and recent employee feedback, with search and department/vote filters.
+- Reads `KaptureWikiFeedback` through SharePoint OData paging.
+- See `RELEASE-NOTES-v0.5.0.0.md`, `SHAREPOINT-DATA-SETUP-v0.5.0.0.md` and `TENANT-ACCEPTANCE-v0.5.0.0.md`.
+
+## Build and package v0.5.0.0
+Use Node.js 18.19.0 with the existing GitHub Actions workflow. This source archive is not an App Catalog package.
+
+```bash
+npm install --no-audit --no-fund
+npx gulp clean
+npx gulp bundle --ship
+npx gulp package-solution --ship
+```
+
+Only deploy `sharepoint/solution/kapture-admin-portal.sppkg` after the workflow and tenant acceptance checklist pass.

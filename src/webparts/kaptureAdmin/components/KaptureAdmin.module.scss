@@ -60,3 +60,9 @@
 .readerArticle figure { margin:22px 0 30px; text-align:center; }
 .readerArticle figure img { display:block; width:auto; max-width:100%; max-height:660px; height:auto; object-fit:contain; margin:0 auto; border:1px solid #e8ebef; border-radius:12px; box-shadow:0 12px 32px rgba(25,39,58,.09); }
 .readerArticle figcaption { margin:10px auto 0; color:#8993a1; font-size:11px; }
+
+/* v0.5.0.0 repository cards are a single accessible click target */
+.fileCardButton { width:100%; text-align:left; background:#fff; cursor:pointer; font:inherit; transition:border-color .15s ease,box-shadow .15s ease,transform .15s ease; }
+.fileCardButton:hover { border-color:var(--kapture-primary,#e33237); box-shadow:0 5px 16px rgba(24,39,58,.07); transform:translateY(-1px); }
+.fileCardButton:focus-visible { outline:2px solid var(--kapture-primary,#e33237); outline-offset:2px; }
+.fileCardButton .fileInfo { text-align:left; }
