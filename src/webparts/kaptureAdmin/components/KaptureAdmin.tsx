@@ -75,10 +75,11 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
       const firstUrl = this.api("/web/lists/GetByTitle('KaptureWikiFeedback')/items?$select=Id,Title,ArticlePath,ArticleTitle,Vote,Comments,UserEmail,Department,Category,Created&$orderby=Created desc&$top=500");
       const allItems: any[] = []; let nextUrl: string | undefined = firstUrl; let firstPage = true;
       while (nextUrl) {
-        const response = await this.request(nextUrl, 'GET');
+        const response: SPHttpClientResponse = await this.request(nextUrl, 'GET');
         if (firstPage && response.status === 404) throw new Error("The KaptureWikiFeedback list has not been created yet.");
         if (!response.ok) throw new Error(`Unable to read KaptureWikiFeedback (${response.status}). Check that this account has permission to view all feedback items.`);
-        const payload = await response.json(); allItems.push(...(payload.value || []));
+        const payload: { value?: any[]; '@odata.nextLink'?: string; 'odata.nextLink'?: string } = await response.json();
+        allItems.push(...(payload.value || []));
         nextUrl = payload['@odata.nextLink'] || payload['odata.nextLink'] || undefined; firstPage = false;
       }
       this.setState({ feedbackItems: allItems, feedbackLoading: false, articlePage: 1, recentPage: 1 });
