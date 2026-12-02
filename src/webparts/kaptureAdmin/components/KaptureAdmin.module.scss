@@ -61,8 +61,8 @@
 .readerArticle figure img { display:block; width:auto; max-width:100%; max-height:660px; height:auto; object-fit:contain; margin:0 auto; border:1px solid #e8ebef; border-radius:12px; box-shadow:0 12px 32px rgba(25,39,58,.09); }
 .readerArticle figcaption { margin:10px auto 0; color:#8993a1; font-size:11px; }
 
-/* v0.5.0.0 repository cards are a single accessible click target */
-.fileCardButton { width:100%; text-align:left; background:#fff; cursor:pointer; font:inherit; transition:border-color .15s ease,box-shadow .15s ease,transform .15s ease; }
-.fileCardButton:hover { border-color:var(--kapture-primary,#e33237); box-shadow:0 5px 16px rgba(24,39,58,.07); transform:translateY(-1px); }
-.fileCardButton:focus-visible { outline:2px solid var(--kapture-primary,#e33237); outline-offset:2px; }
-.fileCardButton .fileInfo { text-align:left; }
+
+/* Keep Admin Portal presentation preview visually aligned with the Employee Wiki reader. */
+.presentationExperience{width:min(1440px,100%);margin:0 auto;border:1px solid #e1e6ed;border-radius:16px;overflow:hidden;background:#fff;box-shadow:0 14px 38px rgba(25,38,55,.09)}
+.presentationExperienceHeader{min-height:58px;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 18px;background:#fbfcfe;border-bottom:1px solid #e8edf2}.presentationExperienceHeader strong,.presentationExperienceHeader span{display:block}.presentationExperienceHeader strong{font-size:13px;color:#202938}.presentationExperienceHeader span{margin-top:4px;font-size:11px;color:#748091}.presentationExperienceHeader a{flex:0 0 auto;color:#c92f36;font-size:11px;font-weight:700;text-decoration:none}.presentationFrame{display:block;width:100%;height:clamp(560px,78vh,1000px);border:0;background:#fff}
+@media(max-width:700px){.presentationExperienceHeader{align-items:flex-start;flex-direction:column}.presentationFrame{height:68vh;min-height:420px}}
