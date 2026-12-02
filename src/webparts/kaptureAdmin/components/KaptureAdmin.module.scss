@@ -61,8 +61,27 @@
 .readerArticle figure img { display:block; width:auto; max-width:100%; max-height:660px; height:auto; object-fit:contain; margin:0 auto; border:1px solid #e8ebef; border-radius:12px; box-shadow:0 12px 32px rgba(25,39,58,.09); }
 .readerArticle figcaption { margin:10px auto 0; color:#8993a1; font-size:11px; }
 
+/* v0.5.0.0 repository cards are a single accessible click target */
+.fileCardButton { width:100%; text-align:left; background:#fff; cursor:pointer; font:inherit; transition:border-color .15s ease,box-shadow .15s ease,transform .15s ease; }
+.fileCardButton:hover { border-color:var(--kapture-primary,#e33237); box-shadow:0 5px 16px rgba(24,39,58,.07); transform:translateY(-1px); }
+.fileCardButton:focus-visible { outline:2px solid var(--kapture-primary,#e33237); outline-offset:2px; }
+.fileCardButton .fileInfo { text-align:left; }
 
-/* Keep Admin Portal presentation preview visually aligned with the Employee Wiki reader. */
-.presentationExperience{width:min(1440px,100%);margin:0 auto;border:1px solid #e1e6ed;border-radius:16px;overflow:hidden;background:#fff;box-shadow:0 14px 38px rgba(25,38,55,.09)}
-.presentationExperienceHeader{min-height:58px;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 18px;background:#fbfcfe;border-bottom:1px solid #e8edf2}.presentationExperienceHeader strong,.presentationExperienceHeader span{display:block}.presentationExperienceHeader strong{font-size:13px;color:#202938}.presentationExperienceHeader span{margin-top:4px;font-size:11px;color:#748091}.presentationExperienceHeader a{flex:0 0 auto;color:#c92f36;font-size:11px;font-weight:700;text-decoration:none}.presentationFrame{display:block;width:100%;height:clamp(560px,78vh,1000px);border:0;background:#fff}
-@media(max-width:700px){.presentationExperienceHeader{align-items:flex-start;flex-direction:column}.presentationFrame{height:68vh;min-height:420px}}
+/* Shared Kapture Knowledge Renderer content primitives */
+.readerArticle .kaptureKnowledgeArticle,.readerArticle .kaptureKnowledgeSection{display:block;width:100%;line-height:1.75;color:inherit}
+.readerArticle .kaptureKnowledgeSection{margin:0 0 30px}
+.readerArticle .kaptureKnowledgeArticle h1,.readerArticle .kaptureKnowledgeArticle h2,.readerArticle .kaptureKnowledgeSection h2{font-size:1.45em;line-height:1.25;font-weight:750;margin:1.5em 0 .65em;color:inherit}
+.readerArticle .kaptureKnowledgeArticle h3,.readerArticle .kaptureKnowledgeSection h3{font-size:1.15em;line-height:1.35;font-weight:700;margin:1.3em 0 .55em}
+.readerArticle .kaptureKnowledgeArticle p,.readerArticle .kaptureKnowledgeSection p{margin:.65em 0;line-height:1.75}
+.readerArticle .kaptureKnowledgeArticle ul,.readerArticle .kaptureKnowledgeSection ul{padding-left:1.5em;margin:.8em 0}
+.readerArticle .kaptureTableWrap{width:100%;overflow:auto;margin:18px 0;border:1px solid #dce3eb;border-radius:12px}
+.readerArticle .kaptureTableWrap table{width:100%;border-collapse:collapse;background:#fff;color:#253243}
+.readerArticle .kaptureTableWrap th{background:#f1f4f8;font-weight:700;text-align:left}
+.readerArticle .kaptureTableWrap th,.readerArticle .kaptureTableWrap td{padding:11px 14px;border-bottom:1px solid #e3e8ef;vertical-align:top}
+.readerArticle .kaptureKnowledgeVisual{margin:24px 0}
+.readerArticle .kaptureKnowledgeVisual img{display:block;max-width:100%;height:auto;margin:auto;border-radius:12px}
+.readerArticle .kaptureKnowledgeVisual figcaption{font-size:12px;color:#718096;text-align:center;margin-top:8px}
+.readerArticle .kaptureSlide{margin:24px 0;padding:28px;border:1px solid #dfe5ed;border-radius:16px;background:#fff;color:#253243;box-shadow:0 8px 24px rgba(25,40,60,.06)}
+.readerArticle .kaptureSlideNumber{font-size:11px;letter-spacing:.14em;color:#e33237;font-weight:800;margin-bottom:12px}
+.readerVideo video{display:block;width:100%;max-height:75vh;background:#111;border-radius:14px}
+.readerVideo p{font-size:12px;color:#718096;margin-top:10px}

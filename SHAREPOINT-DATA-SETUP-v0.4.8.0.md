@@ -1,9 +1,9 @@
 # Kapture Admin Portal v0.4.8.0 — SharePoint data setup
 
-This release adds a Super Admin feedback reporting view. It reads feedback submitted by the Employee Wiki from the `KaptureFeedback` list on the existing Kapture site. It does not create the list automatically.
+This release adds a Super Admin feedback reporting view. It reads feedback submitted by the Employee Wiki from the `KaptureWikiFeedback` list on the existing Kapture site. It does not create the list automatically.
 
-## Create KaptureFeedback
-Create a custom SharePoint list named exactly `KaptureFeedback` with these columns (use the exact internal names):
+## Create KaptureWikiFeedback
+Create a custom SharePoint list named exactly `KaptureWikiFeedback` with these columns (use the exact internal names):
 
 | Column | Type | Required use |
 |---|---|---|
