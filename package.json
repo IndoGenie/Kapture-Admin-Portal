@@ -1,6 +1,6 @@
 {
   "name": "kapture-admin-portal",
-  "version": "0.6.2.0",
+  "version": "0.6.1.0",
   "private": true,
   "engines": {
     "node": ">=18.17.1 <19.0.0"
@@ -20,10 +20,7 @@
     "react": "17.0.1",
     "react-dom": "17.0.1",
     "tslib": "2.3.1",
-    "pdfjs-dist": "3.11.174",
-    "mammoth": "1.9.0",
-    "xlsx": "0.18.5",
-    "jszip": "3.10.1"
+    "pdfjs-dist": "3.11.174"
   },
   "devDependencies": {
     "@microsoft/rush-stack-compiler-4.7": "0.1.0",

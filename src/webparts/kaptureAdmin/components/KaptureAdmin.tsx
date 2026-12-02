@@ -4,7 +4,6 @@ import pdfjsWorker from 'pdfjs-dist/legacy/build/pdf.worker.entry';
 import { SPHttpClient, SPHttpClientResponse } from '@microsoft/sp-http';
 import { IKaptureAdminProps, IKnowledgeFile } from './IKaptureAdminProps';
 import styles from './KaptureAdmin.module.scss';
-import { renderKaptureKnowledge } from './KaptureKnowledgeRenderer';
 
 const DEPARTMENTS: string[] = ['HR', 'Finance', 'Marketing', 'Sales', 'Training and Development', 'IT', 'BES', 'AI', 'Technology', 'Operations'];
 const OPERATIONS: string[] = ['Land Survey', 'Land Development', 'Structural', 'Visual Engineering', 'Mechanical', 'Building Services', 'Construction Engineering', 'Water and Drainage', 'Energy and Utilities', 'Heavy Civil and Infra'];
@@ -313,21 +312,56 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
     this.setState({ previewFile: file, previewUrl: '', previewLoading: true, previewError: '', readerPages: [], readerHtml: '' });
     const ext = (file.Name.split('.').pop() || '').toLowerCase();
     try {
-      const videoTypes = ['mp4','m4v','mov','webm','ogv','avi','wmv','mkv','mpeg','mpg'];
-      if (videoTypes.indexOf(ext) >= 0) {
-        this.setState({ previewUrl: `${this.props.siteUrl.replace(/\\/$/, '')}${file.ServerRelativeUrl}`, previewLoading: false });
-        return;
+      if (ext === 'pdf') {
+        const escaped = file.ServerRelativeUrl.replace(/'/g, "''");
+        const response = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${escaped}')/$value`), 'GET');
+        if (!response.ok) throw new Error(`Could not load this PDF (${response.status}).`);
+        const buffer = await response.arrayBuffer();
+        const importedPdf: any = pdfjsLib as any;
+        const pdfjs: any = importedPdf && importedPdf.getDocument ? importedPdf : (importedPdf.default || importedPdf);
+        if (!pdfjs || typeof pdfjs.getDocument !== 'function' || !pdfjs.GlobalWorkerOptions) throw new Error('The in-portal PDF reader could not initialise.');
+        pdfjs.GlobalWorkerOptions.workerSrc = pdfjsWorker as any;
+        const task: any = pdfjs.getDocument({ data: new Uint8Array(buffer), useSystemFonts: true, isEvalSupported: false, disableFontFace: false });
+        const pdf: any = await task.promise;
+        const article: string[] = [];
+        const escape = (value: string): string => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        for (let pageNo = 1; pageNo <= pdf.numPages; pageNo++) {
+          const page = await pdf.getPage(pageNo);
+          const content = await page.getTextContent();
+          const rows = (content.items || []).filter((item: any) => item.str && String(item.str).trim()).map((item: any) => ({ text: String(item.str).replace(/\s+/g, ' ').trim(), x: Number(item.transform && item.transform[4] || 0), y: Number(item.transform && item.transform[5] || 0), h: Math.abs(Number(item.height || 10)) })).sort((a: any,b: any) => Math.abs(b.y-a.y)>2.5 ? b.y-a.y : a.x-b.x);
+          const lines: any[] = [];
+          rows.forEach((item: any) => { const line = lines.find((candidate: any) => Math.abs(candidate.y-item.y) <= Math.max(2.5,item.h*.28)); if (!line) lines.push({y:item.y,h:item.h,text:item.text}); else line.text += `${line.text.endsWith('-')?'':' '}${item.text}`; });
+          lines.sort((a: any,b: any)=>b.y-a.y);
+          const textLines: string[] = []; let previousY: number | undefined;
+          lines.forEach((line: any)=>{const text=String(line.text).replace(/\s+/g,' ').trim();if(!text)return;const starts=/^(?:Q\d+\.|[-•●▪]|First Call:|Discovery Meetings:|Questions\/Objections)/i.test(text);const gap=previousY===undefined?999:Math.abs(previousY-line.y);if(!starts&&textLines.length&&gap<=15&&!/[.!?:]$/.test(textLines[textLines.length-1]))textLines[textLines.length-1]+=` ${text}`;else textLines.push(text);previousY=line.y;});
+          if (!textLines.length || (pageNo===1 && textLines.length<=3 && textLines.join(' ').length<90)) continue;
+          const heading = textLines.find((line: string)=>line.length<90 && !/^[-•●▪]/.test(line)) || `Section ${pageNo}`;
+          const visualOnly = textLines.length<=3 || (textLines.length<=5 && textLines.join(' ').length<150);
+          if (visualOnly) {
+            const viewport = page.getViewport({scale:1.45}); const canvas = document.createElement('canvas'); canvas.width=Math.ceil(viewport.width); canvas.height=Math.ceil(viewport.height);
+            const ctx = canvas.getContext('2d'); if (!ctx) throw new Error(`Could not render page ${pageNo}.`);
+            await page.render({canvasContext:ctx,viewport}).promise;
+            const data=ctx.getImageData(0,0,canvas.width,canvas.height).data; let minX=canvas.width,minY=canvas.height,maxX=0,maxY=0;
+            for(let y=0;y<canvas.height;y+=3) for(let x=0;x<canvas.width;x+=3){const i=(y*canvas.width+x)*4;if(data[i]<242||data[i+1]<242||data[i+2]<242){minX=Math.min(minX,x);minY=Math.min(minY,y);maxX=Math.max(maxX,x);maxY=Math.max(maxY,y);}}
+            minX=Math.max(0,minX-24);minY=Math.max(0,minY-24);maxX=Math.min(canvas.width,maxX+24);maxY=Math.min(canvas.height,maxY+24);
+            const crop=document.createElement('canvas');crop.width=Math.max(1,maxX-minX);crop.height=Math.max(1,maxY-minY);const cctx=crop.getContext('2d');if(cctx){cctx.fillStyle='#fff';cctx.fillRect(0,0,crop.width,crop.height);cctx.drawImage(canvas,minX,minY,crop.width,crop.height,0,0,crop.width,crop.height);article.push(`<section class="adminKnowledgeSection"><h2>${escape(heading)}</h2><figure><img src="${crop.toDataURL('image/jpeg',.91)}" alt="${escape(heading)}"/><figcaption>${escape(heading)}</figcaption></figure></section>`);}
+            canvas.width=0;crop.width=0;continue;
+          }
+          const blocks:string[]=[];let bullets:string[]=[];const flush=()=>{if(bullets.length){blocks.push(`<ul>${bullets.map(v=>`<li>${escape(v)}</li>`).join('')}</ul>`);bullets=[];}};
+          textLines.forEach((line:string,index:number)=>{if(/^[-•●▪]\s*/.test(line)){bullets.push(line.replace(/^[-•●▪]\s*/,''));return;}flush();if(/^(Q\d+\.|First Call:|Discovery Meetings:|Questions\/Objections)/i.test(line))blocks.push(`<h3>${escape(line)}</h3>`);else if(line.length<65&&!/[.!?]$/.test(line)&&index<3)blocks.push(`<h2>${escape(line.replace(/:$/,''))}</h2>`);else blocks.push(`<p>${escape(line)}</p>`);});flush();article.push(`<section class="adminKnowledgeSection">${blocks.join('')}</section>`);
+        }
+        this.setState({ readerHtml: article.join(''), readerPages: [], previewLoading: false });
+      } else if (['docx','doc','pptx','ppt','xlsx','xls'].indexOf(ext) >= 0) {
+        const escaped = file.ServerRelativeUrl.replace(/'/g, "''");
+        const response = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${escaped}')/ListItemAllFields?$select=UniqueId`), 'GET');
+        if (!response.ok) throw new Error(`Could not prepare this Office document (${response.status}).`);
+        const item = await response.json(); const uniqueId = String(item.UniqueId || '').replace(/[{}]/g, '');
+        if (!uniqueId) throw new Error('SharePoint did not return a document identifier.');
+        this.setState({ previewUrl: `${this.props.siteUrl}/_layouts/15/Doc.aspx?sourcedoc=%7B${uniqueId}%7D&action=embedview`, previewLoading: false });
+      } else {
+        this.setState({ previewUrl: file.ServerRelativeUrl, previewLoading: false });
       }
-      const escaped = file.ServerRelativeUrl.replace(/'/g, "''");
-      const response = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${escaped}')/$value`), 'GET');
-      if (!response.ok) throw new Error(`Could not load this document (${response.status}). Check SharePoint permissions.`);
-      const buffer = await response.arrayBuffer();
-      const rendered = await renderKaptureKnowledge(file.Name, buffer);
-      if (rendered.kind === 'unsupported') throw new Error(rendered.message || 'This format cannot be rendered in Kapture.');
-      this.setState({ readerHtml: rendered.html, readerPages: [], previewUrl: '', previewLoading: false, previewError: rendered.message || '' });
-    } catch (error) {
-      this.setState({ previewLoading: false, previewError: error instanceof Error ? error.message : 'Unable to open this document.' });
-    }
+    } catch (error) { this.setState({ previewLoading: false, previewError: error instanceof Error ? error.message : 'Unable to open this document.' }); }
   };
   private closeReader = (): void => this.setState({ previewFile: undefined, previewUrl: '', previewError: '', readerPages: [], readerHtml: '' });
   private formatDate(value: string): string { return value ? new Date(value).toLocaleDateString() : '—'; }
@@ -416,7 +450,7 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
       <section className={styles.analytics}><div className={styles.analyticsHeading}><div><span className={styles.kicker}>REPOSITORY INSIGHTS</span><h2>Knowledge coverage</h2><p>Live counts calculated from each document’s repository folder path.</p></div><div className={styles.totalMetric}><strong>{this.scopedFiles.length}</strong><span>TOTAL DOCUMENTS</span></div></div><div className={styles.analyticsGrid}><div className={styles.analyticsCard}><h3>Documents by department</h3><p>Where organisational knowledge is currently stored</p>{this.departmentStats.map(item => <div className={styles.statRow} key={item.name}><div><span>{item.name}</span><b>{item.count}</b></div><div className={styles.barTrack}><i style={{ width: `${(item.count / maxDept) * 100}%` }} /></div></div>)}</div><div className={styles.analyticsCard}><h3>Documents by category</h3><p>Content mix across the repository</p>{this.categoryStats.map(item => <div className={styles.statRow} key={item.name}><div><span>{item.name}</span><b>{item.count}</b></div><div className={styles.barTrack}><i style={{ width: `${(item.count / maxCat) * 100}%` }} /></div></div>)}</div><div className={styles.analyticsCard}><h3>Operations capabilities</h3><p>Knowledge coverage across Operations sub-departments</p>{this.operationsStats.map(item => <div className={styles.statRow} key={item.name}><div><span>{item.name}</span><b>{item.count}</b></div><div className={styles.barTrack}><i style={{ width: `${(item.count / maxOps) * 100}%` }} /></div></div>)}</div></div><div className={styles.analyticsNote}>Department, sub-department and category counts are inferred from folder locations. Descriptions and selected tags are stored in a small application index file in the repository root.</div></section>
       </>}
       {this.state.editingFile && <div className={styles.readerShell} role="dialog" aria-modal="true" aria-label="Edit document metadata"><section className={styles.analyticsCard} style={{maxWidth:760,width:'calc(100% - 32px)',margin:'6vh auto',padding:24}}><div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:12}}><div><span className={styles.kicker}>REPOSITORY METADATA</span><h2 style={{margin:'6px 0'}}>Edit document details</h2><p style={{margin:0,color:'#64748b'}}>{this.state.editingFile.Name}</p></div><button className={styles.refresh} onClick={()=>this.setState({editingFile:undefined})}>Close ✕</button></div><div className={styles.settingsGrid} style={{marginTop:18}}><label className={styles.field}>Display title<input value={this.state.editTitle} onChange={e=>this.setState({editTitle:e.target.value})}/></label><label className={styles.field}>Department<select value={this.state.editDepartment} onChange={e=>this.setState({editDepartment:e.target.value,editSubDepartment:''})}><option value="">Select department</option>{DEPARTMENTS.filter(d=>this.state.isSuperAdmin||this.state.allowedDepartments.indexOf(d)>=0).map(d=><option key={d} value={d}>{d}</option>)}</select></label>{this.state.editDepartment==='Operations'&&<label className={styles.field}>Operations sub-department<select value={this.state.editSubDepartment} onChange={e=>this.setState({editSubDepartment:e.target.value})}><option value="">Select sub-department</option>{OPERATIONS.map(d=><option key={d} value={d}>{d}</option>)}</select></label>}<label className={styles.field}>Category<select value={this.state.editCategory} onChange={e=>this.setState({editCategory:e.target.value})}><option value="">Select category</option>{CATEGORIES.map(c=><option key={c} value={c}>{c}</option>)}</select></label><label className={`${styles.field} ${styles.full}`}>Description<textarea rows={3} value={this.state.editDescription} onChange={e=>this.setState({editDescription:e.target.value})}/></label><div className={`${styles.field} ${styles.full}`}><span className={styles.fieldLabel}>Tags <small>Select predefined tags or add your own</small></span><div className={styles.tagPicker}>{[...TAG_OPTIONS, ...this.state.customTagOptions.filter(tag => TAG_OPTIONS.indexOf(tag) < 0)].map(tag=>{const selected=this.state.editTags.split(/[;,]/).some(t=>t.trim().toLowerCase()===tag.toLowerCase());return <button type="button" key={tag} className={`${styles.tagOption} ${selected?styles.tagSelected:''}`} onClick={()=>this.toggleEditTag(tag)}>{selected?'✓ ':'＋ '}{tag}</button>;})}</div><div style={{display:'flex',gap:8,marginTop:9}}><input aria-label="Add custom metadata tag" value={this.state.customTagInput} onChange={e=>this.setState({customTagInput:e.target.value})} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();this.addEditCustomTag();}}} placeholder="Add a custom tag…" style={{flex:1,minWidth:0,padding:'9px 11px',border:'1px solid #dbe1e8',borderRadius:8}}/><button type="button" className={styles.refresh} onClick={this.addEditCustomTag}>＋ Add tag</button></div><small>Selected: {this.state.editTags || 'No tags selected'}</small></div><label className={styles.settingToggle}><input type="checkbox" checked={this.state.editMustRead} onChange={e=>this.setState({editMustRead:e.target.checked})}/> Mark as must-read</label></div><div className={styles.settingsActions}><button className={styles.primary} disabled={this.state.metadataSaving} onClick={this.saveMetadata}>{this.state.metadataSaving?'Saving…':'Save metadata'}</button><small>Only _KaptureIndex.json is updated. The original SharePoint file and its path remain unchanged. Access is still governed by SharePoint permissions.</small></div></section></div>}
-      {this.state.previewFile && <div className={styles.readerShell}><header className={styles.readerHeader}><button className={styles.refresh} onClick={this.closeReader}>← Back to repository</button><div><strong>{this.state.previewFile.Name}</strong><small>INDOVANCE KNOWLEDGE HUB · DOCUMENT READER</small></div><button className={styles.refresh} onClick={this.closeReader}>Close ✕</button></header><main className={styles.readerContent}>{this.state.previewLoading ? <div className={styles.empty}>Preparing your document…</div> : this.state.previewError ? <div className={styles.error}>{this.state.previewError}</div> : this.state.readerHtml ? <article className={styles.readerArticle} dangerouslySetInnerHTML={{ __html: this.state.readerHtml }} /> : this.state.readerPages.length ? <div className={styles.readerPdf}>{this.state.readerPages.map((src,index)=><section key={index}><span>PAGE {index+1} OF {this.state.readerPages.length}</span><img src={src} alt={`Original PDF page ${index+1}`} /></section>)}</div> : this.state.previewUrl ? (['mp4','m4v','mov','webm','ogv','avi','wmv','mkv','mpeg','mpg'].indexOf(((this.state.previewFile && this.state.previewFile.Name) || '').split('.').pop()!.toLowerCase()) >= 0 ? <div className={styles.readerVideo}><video controls playsInline preload="metadata" src={this.state.previewUrl}>Your browser cannot play this video format.</video><p>Playback is streamed from SharePoint. If your browser does not support this codec, use the original file in SharePoint.</p></div> : <a href={this.state.previewUrl} target="_blank" rel="noopener noreferrer">Open original file</a>) : null}</main></div>}<footer className={styles.footer}><span>INDOVANCE <b>·</b> KNOWLEDGE OPERATIONS</span><span>Built for sharing what we know.</span></footer>
+      {this.state.previewFile && <div className={styles.readerShell}><header className={styles.readerHeader}><button className={styles.refresh} onClick={this.closeReader}>← Back to repository</button><div><strong>{this.state.previewFile.Name}</strong><small>INDOVANCE KNOWLEDGE HUB · DOCUMENT READER</small></div><button className={styles.refresh} onClick={this.closeReader}>Close ✕</button></header><main className={styles.readerContent}>{this.state.previewLoading ? <div className={styles.empty}>Preparing your document…</div> : this.state.previewError ? <div className={styles.error}>{this.state.previewError}</div> : this.state.readerHtml ? <article className={styles.readerArticle} dangerouslySetInnerHTML={{ __html: this.state.readerHtml }} /> : this.state.readerPages.length ? <div className={styles.readerPdf}>{this.state.readerPages.map((src,index)=><section key={index}><span>PAGE {index+1} OF {this.state.readerPages.length}</span><img src={src} alt={`Original PDF page ${index+1}`} /></section>)}</div> : this.state.previewUrl ? <iframe title={this.state.previewFile.Name} src={this.state.previewUrl} /> : null}</main></div>}<footer className={styles.footer}><span>INDOVANCE <b>·</b> KNOWLEDGE OPERATIONS</span><span>Built for sharing what we know.</span></footer>
     </div>;
   }
 }
