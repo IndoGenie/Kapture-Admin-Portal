@@ -61,10 +61,54 @@ export async function renderKaptureKnowledge(name: string, buffer: ArrayBuffer):
     return {html:rows.length?`<div class="kaptureTableWrap"><table><thead><tr>${rows[0].map(v=>`<th>${esc(v)}</th>`).join('')}</tr></thead><tbody>${rows.slice(1).map(r=>`<tr>${r.map(v=>`<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`:'',kind:'article'};
   }
   if(ext==='pptx') {
-    const zip=await JSZip.loadAsync(buffer);const files=Object.keys(zip.files).filter(x=>/^ppt\/slides\/slide\d+\.xml$/.test(x)).sort((x,y)=>Number(x.match(/slide(\d+)/)![1])-Number(y.match(/slide(\d+)/)![1]));
+    const zip=await JSZip.loadAsync(buffer);
+    const slideFiles=Object.keys(zip.files).filter(x=>/^ppt\/slides\/slide\d+\.xml$/.test(x)).sort((x,y)=>Number(x.match(/slide(\d+)/)![1])-Number(y.match(/slide(\d+)/)![1]));
+    const presFile=zip.file('ppt/presentation.xml');
+    let slideW=9144000,slideH=5143500;
+    if(presFile){const pres=new DOMParser().parseFromString(await presFile.async('text'),'application/xml');const sz=pres.getElementsByTagName('p:sldSz')[0];if(sz){slideW=Number(sz.getAttribute('cx'))||slideW;slideH=Number(sz.getAttribute('cy'))||slideH;}}
     const slides:string[]=[];
-    for(let i=0;i<files.length;i++){const xml=await zip.file(files[i])!.async('text');const doc=new DOMParser().parseFromString(xml,'application/xml');const texts=Array.from(doc.getElementsByTagName('a:t')).map(n=>cleanText(n.textContent||'')).filter(Boolean);if(texts.length)slides.push(`<section class="kaptureSlide"><div class="kaptureSlideNumber">SLIDE ${i+1}</div>${texts.map((t,j)=>j===0?`<h2>${esc(t)}</h2>`:`<p>${esc(t)}</p>`).join('')}</section>`);}
-    return {html:slides.join(''),kind:'article',message:slides.length?'':'No readable slide text found. Slide artwork may require conversion to PDF for faithful rendering.'};
+    for(let i=0;i<slideFiles.length;i++){
+      const slidePath=slideFiles[i],xml=await zip.file(slidePath)!.async('text');
+      const doc=new DOMParser().parseFromString(xml,'application/xml');
+      const relPath=slidePath.replace('slides/','slides/_rels/')+'.rels';
+      const relDoc=zip.file(relPath)?new DOMParser().parseFromString(await zip.file(relPath)!.async('text'),'application/xml'):null;
+      const rels:{[id:string]:string}={};
+      if(relDoc)Array.from(relDoc.getElementsByTagName('Relationship')).forEach((r:any)=>{const target=r.getAttribute('Target')||'';rels[r.getAttribute('Id')||'']=target.startsWith('/')?target.replace(/^\//,''):'ppt/slides/'+target.replace(/^\.\.\//,'../').replace(/^media\//,'../media/');});
+      const shapes=Array.from(doc.getElementsByTagName('p:spTree')[0]?.children||[]).filter((n:any)=>['p:sp','p:pic','p:graphicFrame','p:cxnSp'].includes(n.tagName));
+      const items:string[]=[];
+      for(const shape of shapes){
+        const tag=(shape as Element).tagName;
+        let x=0,y=0,cx=slideW,cy=slideH;
+        const xfrm=(shape as Element).getElementsByTagName('a:xfrm')[0]||(shape as Element).getElementsByTagName('p:xfrm')[0];
+        if(xfrm){const off=xfrm.getElementsByTagName('a:off')[0],ext=xfrm.getElementsByTagName('a:ext')[0];if(off){x=Number(off.getAttribute('x'))||0;y=Number(off.getAttribute('y'))||0;}if(ext){cx=Number(ext.getAttribute('cx'))||cx;cy=Number(ext.getAttribute('cy'))||cy;}}
+        const style=`left:${(x/slideW*100).toFixed(4)}%;top:${(y/slideH*100).toFixed(4)}%;width:${(cx/slideW*100).toFixed(4)}%;height:${(cy/slideH*100).toFixed(4)}%;`;
+        if(tag==='p:pic'){
+          const blip=(shape as Element).getElementsByTagName('a:blip')[0],rid=blip?.getAttribute('r:embed')||'';
+          const target=rels[rid];if(target){const normalized=target.replace(/^.*?ppt\/media\//,'ppt/media/').replace(/^\.\.\//,'ppt/');const media=zip.file(normalized)||zip.file('ppt/media/'+target.split('/').pop());if(media){const extn=(target.split('.').pop()||'png').toLowerCase();const mime=extn==='jpg'||extn==='jpeg'?'image/jpeg':extn==='svg'?'image/svg+xml':extn==='gif'?'image/gif':'image/png';const b64=await media.async('base64');items.push(`<img class="kapturePptxPicture" style="${style}" src="data:${mime};base64,${b64}" alt="Slide ${i+1} visual"/>`);}}
+          continue;
+        }
+        const textNodes=Array.from((shape as Element).getElementsByTagName('a:p'));
+        const paragraphs=textNodes.map((p:any)=>{
+          const runs=Array.from(p.getElementsByTagName('a:r'));
+          let content='';
+          if(runs.length){content=runs.map((r:any)=>{const t=r.getElementsByTagName('a:t')[0];const value=esc(t?.textContent||'');const prop=r.getElementsByTagName('a:rPr')[0];const bold=prop?.getAttribute('b')==='1';const italic=prop?.getAttribute('i')==='1';const color=prop?.getElementsByTagName('a:srgbClr')[0]?.getAttribute('val');const size=Number(prop?.getAttribute('sz')||0)/100;return `<span style="${bold?'font-weight:700;':''}${italic?'font-style:italic;':''}${color?`color:#${color};`:''}${size?`font-size:${Math.max(7,Math.min(48,size))}pt;`:''}">${value}</span>`;}).join('');}
+          else content=esc(Array.from(p.getElementsByTagName('a:t')).map((t:any)=>t.textContent||'').join(''));
+          if(!content)return '';
+          const level=Number(p.getElementsByTagName('a:pPr')[0]?.getAttribute('lvl')||0);
+          const bullet=p.getElementsByTagName('a:buChar').length>0;
+          return `<div class="kapturePptxTextLine" style="margin-left:${level*1.2}em">${bullet?'• ':''}${content}</div>`;
+        }).filter(Boolean);
+        if(paragraphs.length){
+          let fill='';const solid=(shape as Element).getElementsByTagName('a:solidFill')[0];const rgb=solid?.getElementsByTagName('a:srgbClr')[0]?.getAttribute('val');if(rgb)fill=`background:#${rgb};`;
+          const shapeText=paragraphs.join('');
+          items.push(`<div class="kapturePptxShape" style="${style}${fill}">${shapeText}</div>`);
+        }
+      }
+      // If slide has no positioned objects, keep a readable fallback rather than dropping content.
+      if(!items.length){const texts=Array.from(doc.getElementsByTagName('a:t')).map(n=>cleanText(n.textContent||'')).filter(Boolean);if(texts.length)items.push(`<div class="kapturePptxFallback">${texts.map((t,j)=>j===0?`<h2>${esc(t)}</h2>`:`<p>${esc(t)}</p>`).join('')}</div>`);}
+      slides.push(`<section class="kapturePptxSlide" aria-label="Slide ${i+1}"><div class="kapturePptxCanvas" style="aspect-ratio:${slideW}/${slideH}">${items.join('')}</div><div class="kapturePptxCaption">Slide ${i+1} of ${slideFiles.length}</div></section>`);
+    }
+    return {html:slides.join(''),kind:'article',message:slides.length?'':'No readable slides were found in this presentation.'};
   }
   if(ext==='txt'||ext==='md') return {html:new TextDecoder().decode(buffer).split(/\r?\n/).map(x=>x.trim()).filter(Boolean).map(x=>/^#{1,6}\s/.test(x)?`<h${x.match(/^#+/)![0].length}>${esc(x.replace(/^#+\s*/,''))}</h${x.match(/^#+/)![0].length}>`:`<p>${esc(x)}</p>`).join(''),kind:'article'};
   if(['odt','ods','odp'].indexOf(ext)>=0){
