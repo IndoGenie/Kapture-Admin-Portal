@@ -254,7 +254,7 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
           AllowOnlyEmailAddresses: false,
           PrincipalType: 1,
           PrincipalSource: 15,
-          SharePointGroupID: null,
+          // SharePointGroupID is intentionally omitted. The REST endpoint rejects null for this non-nullable Int32 property.
           AllUrlZones: true,
           AllowMultipleEntities: false,
           Required: false,
