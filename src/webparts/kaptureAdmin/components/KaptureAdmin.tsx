@@ -252,12 +252,21 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
           AllowOnlyEmailAddresses: false,
           PrincipalType: 1,
           PrincipalSource: 15,
-          SharePointGroupID: 0
+          SharePointGroupID: null,
+          AllUrlZones: false,
+          AllowMultipleEntities: false,
+          Required: false,
+          UrlZoneSpecified: false
         };
-        const response = await this.request(this.api('/SP.UI.ApplicationPages.ClientPeoplePickerWebServiceInterface.clientPeoplePickerSearchUser'), 'POST', JSON.stringify({ queryParams: JSON.stringify(queryParams) }));
+        // SharePoint expects queryParams as a JSON object, not a JSON-encoded
+        // string nested inside the request body. The previous version double-
+        // serialized this value, which caused the directory lookup to return
+        // no suggestions even for valid employee email addresses.
+        const response = await this.request(this.api('/SP.UI.ApplicationPages.ClientPeoplePickerWebServiceInterface.clientPeoplePickerSearchUser'), 'POST', JSON.stringify({ queryParams }));
         if (!response.ok) throw new Error(`People search failed (${response.status}).`);
         const payload: any = await response.json();
         let rows: any = payload && payload.value !== undefined ? payload.value : (payload && payload.ClientPeoplePickerSearchUser !== undefined ? payload.ClientPeoplePickerSearchUser : (payload && payload.d && payload.d.ClientPeoplePickerSearchUser !== undefined ? payload.d.ClientPeoplePickerSearchUser : payload));
+        if (rows && typeof rows === 'object' && rows.results) rows = rows.results;
         if (typeof rows === 'string') rows = JSON.parse(rows);
         const suggestions: IAccessPersonSuggestion[] = (Array.isArray(rows) ? rows : []).map((person: any) => {
           const data = person.EntityData || {};
