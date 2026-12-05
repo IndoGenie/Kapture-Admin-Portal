@@ -239,7 +239,13 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
     const file = this.state.accessFile;
     if (!file) return;
     const level = this.state.accessLevel;
-    const groups = this.state.accessGroups.flatMap(x => x.split(/[;,\n]/).map(v => v.trim()).filter(Boolean));
+    const groups: string[] = [];
+    this.state.accessGroups.forEach((entry: string) => {
+      entry.split(/[;,\n]/).forEach((value: string) => {
+        const groupName = value.trim();
+        if (groupName) groups.push(groupName);
+      });
+    });
     const emails = this.state.accessEmails.split(/[;,\n]/).map(x => x.trim()).filter(Boolean);
     if (level === 'Restricted' && !groups.length && !emails.length) { this.setState({ error: 'Select at least one authorised group or enter an employee email address.' }); return; }
     if (level === 'Leadership Only' && !groups.length) groups.push('Kapture Leadership');
