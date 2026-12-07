@@ -4,7 +4,7 @@ Super Admin platform-settings release based on v0.4.4.0. Existing SharePoint sol
 
 ## New in v0.4.5.0
 - Adds a Platform Settings workspace visible only to SharePoint Site Collection Administrators or members of the SharePoint group named `Kapture Super Admins`.
-- Settings include primary/accent colours, optional logo HTTPS URL, Employee Wiki hero title/description, and visibility toggles for topic discovery, latest knowledge and Learning on Demand.
+- Settings include primary/accent colours, optional logo HTTPS URL, Employee Wiki hero title/description, and visibility toggles for curated knowledge collections, latest knowledge and Learning on Demand.
 - Includes an in-portal preview and publish action.
 - Persists settings in `_KaptureConfig.json` at the root of the existing Kapture Knowledge Repository.
 - Admin portal applies the configured brand colours to its own interface; Employee Wiki reads the same configuration file.
