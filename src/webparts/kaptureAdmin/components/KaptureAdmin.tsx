@@ -28,6 +28,7 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
     this.state = { activeView: 'workspace', accessLevel: 'Company-wide', accessGroups: [], accessEmails: '', accessEmailQuery: '', accessEmailSuggestions: [], accessEmailSearchLoading: false, accessEmailSearchError: '', selectedAccessPeople: [], accessSaving: false, isSuperAdmin: false, allowedDepartments: [], canUpload: false, configLoading: true, configSaving: false, config: { ...DEFAULT_CONFIG }, configMessage: '', feedbackLoading: false, feedbackError: '', feedbackItems: [], feedbackSearch: '', feedbackDepartment: '', feedbackVote: '', articlePage: 1, recentPage: 1, customTagInput: '', customTagOptions: [], synonymsText: Object.keys(DEFAULT_CONFIG.synonyms || {}).map(k => `${k} = ${(DEFAULT_CONFIG.synonyms || {})[k].join(', ')}`).join('\n'), files: [], loading: true, uploading: false, editingFile: undefined, editTitle: '', editDepartment: '', editSubDepartment: '', editCategory: '', editDescription: '', editTags: '', editMustRead: false, metadataSaving: false, message: '', error: '', selectedFiles: [], failedFiles: [], uploadProgress: '', page: 1, pageSize: 8, previewUrl: '', previewLoading: false, previewError: '', readerPages: [], readerHtml: '', department: '', subDepartment: '', category: '', description: '', tags: [], search: '', filterDepartment: '', filterCategory: '', manifest: {}, uploadDisplayTitle: '', uploadMustRead: false };
   }
   private accessPeopleSearchTimer: number | undefined;
+  private secureMetadataFolderExists: boolean | undefined;
   public componentDidMount(): void { this.initialize(); }
   public componentWillUnmount(): void { if (this.accessPeopleSearchTimer !== undefined) window.clearTimeout(this.accessPeopleSearchTimer); }
   private async initialize(): Promise<void> { await this.loadAdminSettings(); await this.loadFiles(); }
@@ -181,6 +182,130 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
     const create = await this.request(createUrl, 'POST', new Blob([content], { type: 'application/json' }));
     if (!create.ok) throw new Error(`SharePoint could not create _KaptureIndex.json (${create.status}).`);
   }
+  // Confidential metadata is stored in permission-trimmed sidecar files inside a
+  // Super-Admin-only folder. The shared _KaptureIndex.json never contains restricted records.
+  private async secureMetadataFolder(): Promise<string> {
+    const root = this.props.repositoryFolder.replace(/\/$/, '');
+    const folder = `${root}/_KaptureSecureMetadata`;
+    const check = await this.request(this.api(`/web/GetFolderByServerRelativeUrl('${this.escapeOData(folder)}')?$select=Name`), 'GET');
+    if (check.status === 404) {
+      const created = await this.request(this.api(`/web/folders/add('${this.escapeOData(folder)}')`), 'POST', JSON.stringify({}));
+      if (!created.ok) throw new Error(`Could not create the secure metadata folder (${created.status}).`);
+    } else if (!check.ok) throw new Error(`Could not verify the secure metadata folder (${check.status}).`);
+    const folderItem = this.api(`/web/GetFolderByServerRelativeUrl('${this.escapeOData(folder)}')/ListItemAllFields`);
+    const itemResponse = await this.request(`${folderItem}?$select=HasUniqueRoleAssignments`, 'GET');
+    if (!itemResponse.ok) throw new Error(`Could not inspect secure metadata folder permissions (${itemResponse.status}).`);
+    const folderItemData: any = await itemResponse.json();
+    if (!folderItemData.HasUniqueRoleAssignments) {
+      const broken = await this.request(`${folderItem}/breakroleinheritance(copyRoleAssignments=false,clearSubscopes=true)`, 'POST', JSON.stringify({}));
+      if (!broken.ok) throw new Error(`Could not secure the metadata folder (${broken.status}). No confidential metadata was written.`);
+    }
+    const admins = await this.request(this.api(`/web/sitegroups/getbyname('Kapture Super Admins')?$select=Id`), 'GET');
+    if (!admins.ok) throw new Error('The Kapture Super Admins SharePoint group was not found. Create it before using document confidentiality.');
+    const group: any = await admins.json();
+    const assignmentsResponse = await this.request(`${folderItem}/roleassignments?$select=PrincipalId`, 'GET');
+    if (!assignmentsResponse.ok) throw new Error(`Could not verify secure metadata administrators (${assignmentsResponse.status}).`);
+    const assignments: any = await assignmentsResponse.json();
+    const currentResponse = await this.request(this.api('/web/currentuser?$select=Id'), 'GET');
+    if (!currentResponse.ok) throw new Error('Could not identify the current administrator while securing the metadata folder.');
+    const current: any = await currentResponse.json();
+    for (const assignment of (assignments.value || [])) {
+      const principalId = Number(assignment.PrincipalId);
+      if (principalId === Number(group.Id) || principalId === Number(current.Id)) continue;
+      const removed = await this.request(`${folderItem}/roleassignments/getbyprincipalid(${principalId})`, 'POST', JSON.stringify({}), { 'X-HTTP-Method': 'DELETE', 'IF-MATCH': '*' });
+      if (!removed.ok && removed.status !== 404) throw new Error(`Could not remove an unexpected permission from the secure metadata folder (${removed.status}).`);
+    }
+    if (!(assignments.value || []).some((x: any) => Number(x.PrincipalId) === Number(group.Id))) {
+      const grant = await this.request(`${folderItem}/roleassignments/addroleassignment(principalid=${group.Id},roledefid=1073741829)`, 'POST', JSON.stringify({}));
+      if (!grant.ok) throw new Error(`Could not grant Kapture Super Admins control of the secure metadata folder (${grant.status}).`);
+    }
+    this.secureMetadataFolderExists = true;
+    return folder;
+  }
+  private async secureMetadataPath(filePath: string, createFolder: boolean = false): Promise<string> {
+    const folder = createFolder ? await this.secureMetadataFolder() : `${this.props.repositoryFolder.replace(/\/$/, '')}/_KaptureSecureMetadata`;
+    const bytes = new TextEncoder().encode(filePath.toLowerCase());
+    if (!window.crypto || !window.crypto.subtle) throw new Error('Secure metadata requires a modern HTTPS browser with Web Crypto support.');
+    const digest = await window.crypto.subtle.digest('SHA-256', bytes);
+    const hash = Array.prototype.map.call(new Uint8Array(digest), (b: number) => ('00' + b.toString(16)).slice(-2)).join('');
+    return `${folder}/${hash}.json`;
+  }
+  private async readSecureMetadata(filePath: string): Promise<{ path: string; record: any } | undefined> {
+    if (this.secureMetadataFolderExists === false) return undefined;
+    if (this.secureMetadataFolderExists === undefined) {
+      const folder = `${this.props.repositoryFolder.replace(/\/$/, '')}/_KaptureSecureMetadata`;
+      const folderCheck = await this.request(this.api(`/web/GetFolderByServerRelativeUrl('${this.escapeOData(folder)}')?$select=Name`), 'GET');
+      this.secureMetadataFolderExists = folderCheck.ok;
+      if (folderCheck.status === 404) return undefined;
+      if (!folderCheck.ok) throw new Error(`Could not check protected metadata folder (${folderCheck.status}).`);
+    }
+    const path = await this.secureMetadataPath(filePath, false);
+    const response = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(path)}')/$value`), 'GET');
+    if (response.status === 404) return undefined;
+    if (response.status === 403) throw new Error('This document has protected metadata that your account is not authorised to manage. Ask a Kapture Super Admin.');
+    if (!response.ok) throw new Error(`Could not read protected metadata (${response.status}).`);
+    const value = JSON.parse(await response.text());
+    return { path, record: value && typeof value === 'object' ? value : {} };
+  }
+  private async writeSecureMetadata(filePath: string, record: any, level: 'Company-wide' | 'Restricted' | 'Leadership Only', groups: string[], emails: string[]): Promise<void> {
+    const path = await this.secureMetadataPath(filePath, true);
+    const exists = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(path)}')?$select=Name`), 'GET');
+    const content = new Blob([JSON.stringify(record)], { type: 'application/json' });
+    if (exists.ok) {
+      const updated = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(path)}')/$value`), 'POST', content, { 'X-HTTP-Method': 'PUT', 'IF-MATCH': '*' });
+      if (!updated.ok) throw new Error(`Could not update protected metadata (${updated.status}).`);
+    } else if (exists.status === 404) {
+      const folder = path.substring(0, path.lastIndexOf('/'));
+      const created = await this.request(this.api(`/web/GetFolderByServerRelativeUrl('${this.escapeOData(folder)}')/Files/add(url='${path.substring(path.lastIndexOf('/') + 1)}',overwrite=false)`), 'POST', content);
+      if (!created.ok) throw new Error(`Could not create protected metadata (${created.status}).`);
+    } else throw new Error(`Could not check protected metadata (${exists.status}).`);
+    await this.applyPermissionsToItem(path, level, groups, emails);
+  }
+  private async applyPermissionsToItem(serverRelativeUrl: string, level: 'Company-wide' | 'Restricted' | 'Leadership Only', groups: string[], emails: string[]): Promise<void> {
+    const itemBase = this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(serverRelativeUrl)}')/ListItemAllFields`);
+    const itemResponse = await this.request(`${itemBase}?$select=Id,HasUniqueRoleAssignments`, 'GET');
+    if (!itemResponse.ok) throw new Error(`Could not read SharePoint permissions (${itemResponse.status}).`);
+    const item: any = await itemResponse.json();
+    if (level === 'Company-wide') {
+      if (item.HasUniqueRoleAssignments) {
+        const reset = await this.request(`${itemBase}/resetroleinheritance()`, 'POST', JSON.stringify({}));
+        if (!reset.ok) throw new Error(`Could not restore inherited access (${reset.status}).`);
+      }
+      return;
+    }
+    const currentResponse = await this.request(this.api('/web/currentuser?$select=Id'), 'GET');
+    if (!currentResponse.ok) throw new Error('Could not identify the current SharePoint administrator.');
+    const current: any = await currentResponse.json();
+    if (!item.HasUniqueRoleAssignments) {
+      const broken = await this.request(`${itemBase}/breakroleinheritance(copyRoleAssignments=false,clearSubscopes=true)`, 'POST', JSON.stringify({}));
+      if (!broken.ok) throw new Error(`Could not create unique permissions (${broken.status}).`);
+    } else {
+      const assignmentsResponse = await this.request(`${itemBase}/roleassignments?$select=PrincipalId`, 'GET');
+      if (!assignmentsResponse.ok) throw new Error(`Could not inspect existing permissions (${assignmentsResponse.status}).`);
+      const assignments: any = await assignmentsResponse.json();
+      for (const assignment of (assignments.value || [])) {
+        if (Number(assignment.PrincipalId) === Number(current.Id)) continue;
+        const removed = await this.request(`${itemBase}/roleassignments/getbyprincipalid(${assignment.PrincipalId})`, 'POST', JSON.stringify({}), { 'X-HTTP-Method': 'DELETE', 'IF-MATCH': '*' });
+        if (!removed.ok && removed.status !== 404) throw new Error(`Could not remove an existing permission (${removed.status}).`);
+      }
+    }
+    const allGroups = Array.from(new Set(groups.concat(['Kapture Super Admins'])));
+    for (const groupName of allGroups) {
+      const groupResponse = await this.request(this.api(`/web/sitegroups/getbyname('${this.escapeOData(groupName)}')?$select=Id,Title`), 'GET');
+      if (!groupResponse.ok) throw new Error(`SharePoint group '${groupName}' was not found. Create it and retry.`);
+      const group: any = await groupResponse.json();
+      const roleId = groupName === 'Kapture Super Admins' ? 1073741829 : 1073741826;
+      const added = await this.request(`${itemBase}/roleassignments/addroleassignment(principalid=${group.Id},roledefid=${roleId})`, 'POST', JSON.stringify({}));
+      if (!added.ok) throw new Error(`Could not grant ${groupName} access (${added.status}).`);
+    }
+    for (const email of emails) {
+      const ensured = await this.request(this.api('/web/ensureuser'), 'POST', JSON.stringify({ logonName: `i:0#.f|membership|${email}` }));
+      if (!ensured.ok) throw new Error(`SharePoint could not resolve employee '${email}' (${ensured.status}).`);
+      const person: any = await ensured.json();
+      const added = await this.request(`${itemBase}/roleassignments/addroleassignment(principalid=${person.Id},roledefid=1073741826)`, 'POST', JSON.stringify({}));
+      if (!added.ok) throw new Error(`Could not grant access to ${email} (${added.status}).`);
+    }
+  }
   private async readPagedCollection(url: string): Promise<any[]> {
     const results: any[] = [];
     let nextUrl: string | undefined = url;
@@ -200,7 +325,7 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
     files.forEach((file: any) => { if (file.Name !== '_KaptureIndex.json') output.push(file); });
     const folders = await this.readPagedCollection(this.api(`${base}/Folders?$select=Name,ServerRelativeUrl`));
     for (const folder of folders) {
-      if (!folder.Name || folder.Name === 'Forms' || !folder.ServerRelativeUrl) continue;
+      if (!folder.Name || folder.Name === 'Forms' || folder.Name === '_KaptureSecureMetadata' || !folder.ServerRelativeUrl) continue;
       // Repository discovery is intentionally independent of upload-role membership.
       // SharePoint folder permissions determine which files the signed-in user can read.
       // Department role checks remain enforced by the upload form and uploadBatch().
@@ -221,22 +346,48 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
       await this.collectFolderFiles(root, allItems);
       const index = await this.readIndex();
       const prefix = `${root}/`;
-      const files: IKnowledgeFile[] = allItems.filter((item: any) => item.ServerRelativeUrl && item.ServerRelativeUrl.indexOf(prefix) === 0).map((item: any) => {
+      const files: IKnowledgeFile[] = (await Promise.all(allItems.filter((item: any) => item.ServerRelativeUrl && item.ServerRelativeUrl.indexOf(prefix) === 0).map(async (item: any) => {
         const parent = String(item.ServerRelativeUrl).substring(0, String(item.ServerRelativeUrl).lastIndexOf('/'));
         const relative = parent.substring(prefix.length).split('/').filter(Boolean);
         const department = relative[0] || '';
         const subDepartment = department === 'Operations' ? (relative[1] || '') : '';
         const category = department === 'Operations' ? (relative[2] || '') : (relative[1] || '');
-        const extra = index[item.ServerRelativeUrl] || {};
+        let extra = index[item.ServerRelativeUrl] || {};
+        try { const secure = await this.readSecureMetadata(item.ServerRelativeUrl); if (secure) extra = secure.record || {}; } catch (_) { /* The shared index remains the fallback for ordinary documents. */ }
         return { Name: item.Name, ServerRelativeUrl: item.ServerRelativeUrl, Length: String(item.Length || 0), TimeLastModified: item.TimeLastModified || '', Department: extra.department || department, SubDepartment: extra.subDepartment || subDepartment, Category: extra.category || category, Tags: Array.isArray(extra.tags) ? extra.tags.join('; ') : (extra.tags || ''), Description: extra.description || '', DisplayTitle: extra.displayTitle || '', MustRead: !!extra.mustRead } as IKnowledgeFile;
-      }).filter((f: IKnowledgeFile) => DEPARTMENTS.indexOf(f.Department || '') >= 0);
+      }))).filter((f: IKnowledgeFile) => DEPARTMENTS.indexOf(f.Department || '') >= 0);
       const discoveredTags: string[] = []; Object.keys(index).forEach(path => { const raw = index[path] && index[path].tags; (Array.isArray(raw) ? raw : String(raw || '').split(';')).forEach((value: string) => { const tag = String(value || '').trim(); if (tag && TAG_OPTIONS.indexOf(tag) < 0 && discoveredTags.indexOf(tag) < 0) discoveredTags.push(tag); }); });
       this.setState({ files, customTagOptions: discoveredTags, loading: false });
     } catch (e) { this.setState({ loading: false, error: e instanceof Error ? e.message : 'Unable to load repository documents.' }); }
   }
-  private openAccessManagement = (file: IKnowledgeFile): void => {
+  private openAccessManagement = async (file: IKnowledgeFile): Promise<void> => {
     if (!this.state.isSuperAdmin) { this.setState({ error: 'Document confidentiality changes are currently restricted to Kapture Super Admins.' }); return; }
-    this.setState({ accessFile: file, accessLevel: 'Company-wide', accessGroups: [], accessEmails: '', accessEmailQuery: '', accessEmailSuggestions: [], accessEmailSearchLoading: false, accessEmailSearchError: '', selectedAccessPeople: [], error: '', message: '' });
+    this.setState({ accessFile: file, accessLevel: 'Company-wide', accessGroups: [], accessEmails: '', accessEmailQuery: '', accessEmailSuggestions: [], accessEmailSearchLoading: false, accessEmailSearchError: '', selectedAccessPeople: [], accessSaving: true, error: '', message: '' });
+    try {
+      const itemUrl = this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(file.ServerRelativeUrl)}')/ListItemAllFields?$select=HasUniqueRoleAssignments`);
+      const itemResponse = await this.request(itemUrl, 'GET');
+      if (!itemResponse.ok) throw new Error(`Could not inspect current document access (${itemResponse.status}).`);
+      const item: any = await itemResponse.json();
+      if (!item.HasUniqueRoleAssignments) { this.setState({ accessSaving: false }); return; }
+      const rolesResponse = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(file.ServerRelativeUrl)}')/ListItemAllFields/roleassignments?$select=PrincipalId,Member/Title,Member/Email,Member/PrincipalType&$expand=Member`), 'GET');
+      if (!rolesResponse.ok) throw new Error(`Could not read the document's existing authorised audience (${rolesResponse.status}).`);
+      const roles: any = await rolesResponse.json();
+      const groups: string[] = [];
+      const people: IAccessPersonSuggestion[] = [];
+      (roles.value || []).forEach((assignment: any) => {
+        const member = assignment.Member || {};
+        const title = String(member.Title || '').trim();
+        const email = String(member.Email || '').trim().toLowerCase();
+        if (!title || title === 'Kapture Super Admins') return;
+        if (Number(member.PrincipalType) === 1 || email.indexOf('@') > 0) {
+          if (email.indexOf('@') > 0 && !people.some(p => p.email === email)) people.push({ key: String(assignment.PrincipalId || email), displayText: title, email, loginName: email });
+        } else if (groups.indexOf(title) < 0) groups.push(title);
+      });
+      const leadershipOnly = groups.length === 1 && groups[0] === 'Kapture Leadership' && people.length === 0;
+      this.setState({ accessLevel: leadershipOnly ? 'Leadership Only' : 'Restricted', accessGroups: leadershipOnly ? [] : groups, selectedAccessPeople: people, accessSaving: false });
+    } catch (error) {
+      this.setState({ accessSaving: false, error: error instanceof Error ? error.message : 'Could not load current document permissions.' });
+    }
   };
   private searchAccessPeople = (query: string): void => {
     this.setState({ accessEmailQuery: query, accessEmailSuggestions: [], accessEmailSearchError: '' });
@@ -312,68 +463,45 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
   private applyDocumentAccess = async (): Promise<void> => {
     const file = this.state.accessFile;
     if (!file) return;
+    if (!this.state.isSuperAdmin) { this.setState({ error: 'Document confidentiality changes are currently restricted to Kapture Super Admins.' }); return; }
     const level = this.state.accessLevel;
     const groups: string[] = [];
-    this.state.accessGroups.forEach((entry: string) => {
-      entry.split(/[;,\n]/).forEach((value: string) => {
-        const groupName = value.trim();
-        if (groupName) groups.push(groupName);
-      });
-    });
+    this.state.accessGroups.forEach((entry: string) => entry.split(/[;,\n]/).forEach((value: string) => { const name = value.trim(); if (name) groups.push(name); }));
+    if (level === 'Leadership Only') groups.push('Kapture Leadership');
     const emails = Array.from(new Set([...this.state.selectedAccessPeople.map(p => p.email), ...this.state.accessEmails.split(/[;,\n]/).map(x => x.trim()).filter(Boolean)].map(x => x.toLowerCase())));
-    if (level === 'Restricted' && !groups.length && !emails.length) { this.setState({ error: 'Select at least one authorised group or enter an employee email address.' }); return; }
-    if (level === 'Leadership Only' && !groups.length) groups.push('Kapture Leadership');
-    if (level !== 'Company-wide' && groups.indexOf('Kapture Super Admins') < 0) groups.push('Kapture Super Admins');
+    if (level === 'Restricted' && !groups.length && !emails.length) { this.setState({ error: 'Select at least one authorised group or employee.' }); return; }
     this.setState({ accessSaving: true, error: '', message: '' });
     try {
-      const itemUrl = this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(file.ServerRelativeUrl)}')/ListItemAllFields?$select=Id,HasUniqueRoleAssignments`);
-      const itemResponse = await this.request(itemUrl, 'GET');
-      if (!itemResponse.ok) throw new Error(`Could not read document permissions (${itemResponse.status}).`);
-      const item: any = await itemResponse.json();
-      // Resolve the current user's SharePoint principal so the administrator does not lock themselves out.
-      const currentResponse = await this.request(this.api('/web/currentuser?$select=Id'), 'GET');
-      if (!currentResponse.ok) throw new Error('Could not identify the current SharePoint administrator.');
-      const current: any = await currentResponse.json();
-      const itemBase = this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(file.ServerRelativeUrl)}')/ListItemAllFields`);
-      if (level === 'Company-wide') {
-        if (item.HasUniqueRoleAssignments) {
-          const reset = await this.request(`${itemBase}/resetroleinheritance()`, 'POST', JSON.stringify({}));
-          if (!reset.ok) throw new Error(`SharePoint could not restore inherited Company-wide access (${reset.status}).`);
-        }
+      const index = await this.readIndex();
+      const legacy = index[file.ServerRelativeUrl] || {};
+      let protectedRecord: any = {};
+      let sidecar: { path: string; record: any } | undefined;
+      sidecar = await this.readSecureMetadata(file.ServerRelativeUrl); if (sidecar) protectedRecord = sidecar.record || {};
+      const metadata = { ...legacy, ...protectedRecord, confidentialityLevel: level, authorizedGroups: groups, authorizedEmails: emails, updated: new Date().toISOString(), updatedBy: this.props.displayName || 'Kapture Admin' };
+      if (level !== 'Company-wide') {
+        // Stage the sidecar under the Super-Admin-only metadata folder first. Only
+        // after that protected copy exists do we remove the public index record.
+        await this.writeSecureMetadata(file.ServerRelativeUrl, metadata, 'Company-wide', [], []);
+        if (index[file.ServerRelativeUrl]) { delete index[file.ServerRelativeUrl]; await this.writeIndex(index); }
+        const sidecarPath = await this.secureMetadataPath(file.ServerRelativeUrl, false);
+        await this.applyPermissionsToItem(sidecarPath, level, groups, emails);
+        await this.applyPermissionsToItem(file.ServerRelativeUrl, level, groups, emails);
       } else {
-        if (!item.HasUniqueRoleAssignments) {
-          const broken = await this.request(`${itemBase}/breakroleinheritance(copyRoleAssignments=false,clearSubscopes=true)`, 'POST', JSON.stringify({}));
-          if (!broken.ok) throw new Error(`SharePoint could not create unique document permissions (${broken.status}).`);
-        } else {
-          const assignmentsResponse = await this.request(`${itemBase}/roleassignments?$select=PrincipalId`, 'GET');
-          if (!assignmentsResponse.ok) throw new Error(`Could not inspect existing document permissions (${assignmentsResponse.status}).`);
-          const assignments: any = await assignmentsResponse.json();
-          for (const assignment of (assignments.value || [])) {
-            if (Number(assignment.PrincipalId) === Number(current.Id)) continue;
-            const removed = await this.request(`${itemBase}/roleassignments/getbyprincipalid(${assignment.PrincipalId})`, 'POST', JSON.stringify({}), { 'X-HTTP-Method': 'DELETE', 'IF-MATCH': '*' });
-            if (!removed.ok && removed.status !== 404) throw new Error(`Could not remove an existing document permission (principal ${assignment.PrincipalId}, ${removed.status}).`);
-          }
-        }
-        for (const groupName of groups) {
-          const groupResponse = await this.request(this.api(`/web/sitegroups/getbyname('${this.escapeOData(groupName)}')?$select=Id,Title`), 'GET');
-          if (!groupResponse.ok) throw new Error(`SharePoint group '${groupName}' was not found. Create it in SharePoint and retry.`);
-          const group: any = await groupResponse.json();
-          const roleId = groupName === 'Kapture Super Admins' ? 1073741829 : 1073741826;
-          const added = await this.request(`${itemBase}/roleassignments/addroleassignment(principalid=${group.Id},roledefid=${roleId})`, 'POST', JSON.stringify({}));
-          if (!added.ok) throw new Error(`Could not grant ${groupName} access (${added.status}).`);
-        }
-        for (const email of emails) {
-          const ensured = await this.request(this.api('/web/ensureuser'), 'POST', JSON.stringify({ logonName: `i:0#.f|membership|${email}` }));
-          if (!ensured.ok) throw new Error(`SharePoint could not resolve employee '${email}' (${ensured.status}).`);
-          const person: any = await ensured.json();
-          const added = await this.request(`${itemBase}/roleassignments/addroleassignment(principalid=${person.Id},roledefid=1073741826)`, 'POST', JSON.stringify({}));
-          if (!added.ok) throw new Error(`Could not grant access to ${email} (${added.status}).`);
+        // Restore document access first. Keep the sidecar restricted until the document
+        // is confirmed company-wide, then publish its metadata back to the shared index.
+        await this.applyPermissionsToItem(file.ServerRelativeUrl, 'Company-wide', [], []);
+        if (sidecar) {
+          const publicRecord = { ...sidecar.record, confidentialityLevel: 'Company-wide', authorizedGroups: [], authorizedEmails: [], updated: new Date().toISOString() };
+          index[file.ServerRelativeUrl] = publicRecord;
+          await this.writeIndex(index);
+          const removed = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(sidecar.path)}')`), 'POST', JSON.stringify({}), { 'X-HTTP-Method': 'DELETE', 'IF-MATCH': '*' });
+          if (!removed.ok && removed.status !== 404) throw new Error(`Document is company-wide, but its protected metadata sidecar could not be removed (${removed.status}).`);
         }
       }
-      this.setState({ accessFile: undefined, accessSaving: false, message: level === 'Company-wide' ? `Company-wide inherited access restored for ${file.Name}.` : `${level} permissions applied to ${file.Name}. SharePoint confirmed the permission requests.` });
+      this.setState({ accessFile: undefined, accessSaving: false, message: level === 'Company-wide' ? `Company-wide access restored for ${file.Name}.` : `${level} permissions and protected metadata were applied to ${file.Name}.` });
       await this.loadFiles();
     } catch (error) {
-      this.setState({ accessSaving: false, error: error instanceof Error ? error.message : 'SharePoint could not apply document permissions. No success was recorded.' });
+      this.setState({ accessSaving: false, error: error instanceof Error ? error.message : 'SharePoint could not apply document confidentiality. Check the document and secure metadata folder permissions.' });
     }
   };
   private beginEditMetadata = (file: IKnowledgeFile): void => {
@@ -400,12 +528,77 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
         finalPath = targetPath;
       }
       const index = await this.readIndex(); const old = index[file.ServerRelativeUrl] || {};
+      const updatedRecord = { ...old, displayTitle: this.state.editTitle.trim() || file.Name, department, subDepartment: department === 'Operations' ? this.state.editSubDepartment : '', category, description: this.state.editDescription.trim(), tags: this.state.editTags.split(/[;,]/).map(t => t.trim()).filter(Boolean), mustRead: this.state.editMustRead, updated: new Date().toISOString(), updatedBy: this.props.displayName || 'Kapture Admin' };
+      const secure = await this.readSecureMetadata(file.ServerRelativeUrl);
       delete index[file.ServerRelativeUrl];
-      index[finalPath] = { ...old, displayTitle: this.state.editTitle.trim() || file.Name, department, subDepartment: department === 'Operations' ? this.state.editSubDepartment : '', category, description: this.state.editDescription.trim(), tags: this.state.editTags.split(/[;,]/).map(t => t.trim()).filter(Boolean), mustRead: this.state.editMustRead, updated: new Date().toISOString(), updatedBy: this.props.displayName || 'Kapture Admin' };
-      await this.writeIndex(index);
+      if (secure) {
+        const newPath = await this.secureMetadataPath(finalPath, true);
+        if (newPath !== secure.path) {
+          await this.writeSecureMetadata(finalPath, { ...secure.record, ...updatedRecord }, (secure.record.confidentialityLevel || 'Restricted') as any, secure.record.authorizedGroups || [], secure.record.authorizedEmails || []);
+          const del = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(secure.path)}')`), 'POST', JSON.stringify({}), { 'X-HTTP-Method': 'DELETE', 'IF-MATCH': '*' });
+          if (!del.ok && del.status !== 404) throw new Error(`Metadata was moved but the old secure sidecar could not be removed (${del.status}).`);
+        } else {
+          await this.writeSecureMetadata(finalPath, { ...secure.record, ...updatedRecord }, (secure.record.confidentialityLevel || 'Restricted') as any, secure.record.authorizedGroups || [], secure.record.authorizedEmails || []);
+        }
+      } else {
+        index[finalPath] = updatedRecord;
+        await this.writeIndex(index);
+      }
       const updated = { ...file, ServerRelativeUrl: finalPath, Department: department, SubDepartment: department === 'Operations' ? this.state.editSubDepartment : '', Category: category, Description: this.state.editDescription.trim(), Tags: this.state.editTags.split(/[;,]/).map(t=>t.trim()).filter(Boolean).join('; '), DisplayTitle: this.state.editTitle.trim() || file.Name, MustRead: this.state.editMustRead };
       this.setState(state => ({ files: state.files.map(f => f.ServerRelativeUrl === file.ServerRelativeUrl ? updated : f), editingFile: undefined, metadataSaving: false, message: targetPath !== file.ServerRelativeUrl ? `${file.Name} moved to ${category}; metadata updated.` : `Metadata updated for ${file.Name}. The SharePoint file path was unchanged.` }));
     } catch (e) { this.setState({ metadataSaving: false, error: e instanceof Error ? e.message : 'Unable to update document metadata.' }); }
+  };
+  private migrateRestrictedMetadata = async (): Promise<void> => {
+    if (!this.state.isSuperAdmin) return;
+    if (!window.confirm('Move metadata for all documents with unique SharePoint permissions out of the shared index and into protected sidecars? This does not change document permissions.')) return;
+    this.setState({ metadataSaving: true, error: '', message: '' });
+    let migrated = 0;
+    let skipped = 0;
+    const failures: string[] = [];
+    try {
+      const index = await this.readIndex();
+      for (const file of this.state.files) {
+        const record = index[file.ServerRelativeUrl];
+        if (!record || typeof record !== 'object') continue;
+        try {
+          const itemBase = this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(file.ServerRelativeUrl)}')/ListItemAllFields`);
+          const itemResponse = await this.request(`${itemBase}?$select=HasUniqueRoleAssignments`, 'GET');
+          if (!itemResponse.ok) throw new Error(`permission inspection ${itemResponse.status}`);
+          const item: any = await itemResponse.json();
+          if (!item.HasUniqueRoleAssignments) { skipped++; continue; }
+          const rolesResponse = await this.request(`${itemBase}/roleassignments?$select=PrincipalId,Member/Title,Member/Email,Member/PrincipalType&$expand=Member`, 'GET');
+          if (!rolesResponse.ok) throw new Error(`audience lookup ${rolesResponse.status}`);
+          const roles: any = await rolesResponse.json();
+          const groups: string[] = [];
+          const emails: string[] = [];
+          (roles.value || []).forEach((assignment: any) => {
+            const member = assignment.Member || {};
+            const title = String(member.Title || '').trim();
+            const email = String(member.Email || '').trim().toLowerCase();
+            if (!title || title === 'Kapture Super Admins') return;
+            if (Number(member.PrincipalType) === 1 || email.indexOf('@') > 0) { if (email.indexOf('@') > 0 && emails.indexOf(email) < 0) emails.push(email); }
+            else if (groups.indexOf(title) < 0) groups.push(title);
+          });
+          if (!groups.length && !emails.length) { skipped++; continue; }
+          const level: 'Restricted' | 'Leadership Only' = groups.length === 1 && groups[0] === 'Kapture Leadership' && emails.length === 0 ? 'Leadership Only' : 'Restricted';
+          const protectedRecord = { ...record, confidentialityLevel: level, authorizedGroups: groups, authorizedEmails: emails, migratedFromSharedIndex: true, updated: new Date().toISOString() };
+          // First create a Super-Admin-only sidecar, then remove the public index entry,
+          // then mirror the document's current audience onto the sidecar.
+          await this.writeSecureMetadata(file.ServerRelativeUrl, protectedRecord, 'Company-wide', [], []);
+          delete index[file.ServerRelativeUrl];
+          await this.writeIndex(index);
+          const sidecarPath = await this.secureMetadataPath(file.ServerRelativeUrl, false);
+          await this.applyPermissionsToItem(sidecarPath, level, groups, emails);
+          migrated++;
+        } catch (error) {
+          failures.push(`${file.Name}: ${error instanceof Error ? error.message : 'migration failed'}`);
+        }
+      }
+      this.setState({ metadataSaving: false, message: `Confidential metadata migration finished. ${migrated} document(s) moved to protected metadata; ${skipped} document(s) skipped.${failures.length ? ` ${failures.length} document(s) need attention; see the error details.` : ''}`, error: failures.slice(0, 5).join(' | ') });
+      await this.loadFiles();
+    } catch (error) {
+      this.setState({ metadataSaving: false, error: error instanceof Error ? error.message : 'Could not migrate confidential metadata.' });
+    }
   };
   private reindexMissingMetadata = async (): Promise<void> => {
     if (!this.state.isSuperAdmin) return;
@@ -572,7 +765,7 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
           <div style={{display:'flex',gap:10,flexWrap:'wrap',margin:'12px 0'}}><button type="button" className={styles.refresh} onClick={this.downloadManifestTemplate}>Download Excel-compatible CSV template</button><label className={styles.refresh} style={{cursor:'pointer'}}>Import completed manifest<input type="file" accept=".csv,text/csv" onChange={this.onManifestChange} style={{display:'none'}} /></label></div><small style={{display:'block',color:'#64748b',marginBottom:10}}>{Object.keys(this.state.manifest).length ? `Manifest loaded: ${Object.keys(this.state.manifest).length} filename mappings. Filenames must match exactly.` : 'Use common metadata for the whole batch, or import a CSV manifest (opens in Excel) for different metadata per file.'}</small><button className={styles.primary} disabled={this.state.uploading || !this.state.canUpload} onClick={() => this.upload()}>{this.state.uploading ? <><span className={styles.spinner} /> Uploading batch…</> : this.state.failedFiles.length ? `Retry ${this.state.failedFiles.length} failed files →` : `Upload ${this.state.selectedFiles.length || ''} files to repository →`}</button>
           {this.state.uploadProgress && <div style={{marginTop:12,padding:12,background:'#f1f5f9',borderRadius:8,color:'#334155'}}>{this.state.uploadProgress}</div>}<div className={styles.secureNote}><span>▣</span> Files are stored in SharePoint folders. Access remains governed by your organisation's permissions.</div>
         </section>
-        <section className={styles.libraryCard}><div className={styles.libraryHead}><div><span className={styles.kicker}>YOUR CONTENT</span><h3>Repository documents</h3><p>Files stored in the knowledge repository. Select Edit metadata to update an existing document without re-uploading it.</p></div><div style={{display:'flex',alignItems:'center',gap:10}}>{this.state.isSuperAdmin && <button className={styles.refresh} disabled={this.state.metadataSaving || this.state.loading} onClick={this.reindexMissingMetadata}>↻ Re-index missing metadata</button>}<div className={styles.count}>{this.scopedFiles.length}<small>FILES</small></div></div></div>
+        <section className={styles.libraryCard}><div className={styles.libraryHead}><div><span className={styles.kicker}>YOUR CONTENT</span><h3>Repository documents</h3><p>Files stored in the knowledge repository. Select Edit metadata to update an existing document without re-uploading it.</p></div><div style={{display:'flex',alignItems:'center',gap:10}}>{this.state.isSuperAdmin && <><button className={styles.refresh} disabled={this.state.metadataSaving || this.state.loading} onClick={this.migrateRestrictedMetadata}>🔒 Secure existing restricted metadata</button><button className={styles.refresh} disabled={this.state.metadataSaving || this.state.loading} onClick={this.reindexMissingMetadata}>↻ Re-index missing metadata</button></>}<div className={styles.count}>{this.scopedFiles.length}<small>FILES</small></div></div></div>
           <div className={styles.searchBox}><span>⌕</span><input value={this.state.search} onChange={e => this.setState({ search: e.target.value, page: 1 })} placeholder="Search documents by name…" /></div><div style={{display:'flex',gap:8,margin:'10px 0',flexWrap:'wrap'}}><select aria-label="Filter department" value={this.state.filterDepartment} onChange={e=>this.setState({filterDepartment:e.target.value,page:1})}><option value="">All departments</option>{DEPARTMENTS.map(d=><option key={d} value={d}>{d}</option>)}</select><select aria-label="Filter category" value={this.state.filterCategory} onChange={e=>this.setState({filterCategory:e.target.value,page:1})}><option value="">All categories</option>{CATEGORIES.map(c=><option key={c} value={c}>{c}</option>)}</select></div>
           {this.state.loading ? <div className={styles.empty}>Loading repository…</div> : this.visibleFiles.length === 0 ? <div className={styles.empty}><span>▤</span><strong>{this.scopedFiles.length ? 'No matching documents' : 'Your knowledge library is ready'}</strong><small>{this.scopedFiles.length ? 'Try another search term.' : 'Your uploaded resources will appear here.'}</small></div> : <div className={styles.fileList}>{this.visibleFiles.slice((this.state.page-1)*this.state.pageSize,this.state.page*this.state.pageSize).map(file => <div className={styles.file} key={file.ServerRelativeUrl}><button type="button" className={styles.fileCardButton} onClick={()=>this.openPreview(file)} aria-label={`Open ${file.Name}`}><div className={styles.fileIcon}>{file.Name.toLowerCase().match(/\.(mp4|mov|wmv|avi|m4v|webm)$/) ? '▶' : 'DOC'}</div><div className={styles.fileInfo}><strong>{file.DisplayTitle || file.Name}</strong><span>{file.Name} · Modified {this.formatDate(file.TimeLastModified)} · {Math.max(1, Math.round(Number(file.Length || 0) / 1024))} KB</span></div></button><button type="button" className={styles.refresh} onClick={()=>this.beginEditMetadata(file)}>Edit metadata</button>{this.state.isSuperAdmin && <button type="button" className={styles.refresh} onClick={()=>this.openAccessManagement(file)}>Manage access</button>}</div>)}</div>}
           {this.visibleFiles.length > this.state.pageSize && <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'12px 0'}}><span style={{fontSize:12,color:'#64748b'}}>Showing {(this.state.page-1)*this.state.pageSize+1}–{Math.min(this.state.page*this.state.pageSize,this.visibleFiles.length)} of {this.visibleFiles.length}</span><div style={{display:'flex',gap:8}}><button className={styles.refresh} disabled={this.state.page===1} onClick={()=>this.setState({page:this.state.page-1})}>Previous</button><button className={styles.refresh} disabled={this.state.page*this.state.pageSize>=this.visibleFiles.length} onClick={()=>this.setState({page:this.state.page+1})}>Next</button></div></div>}<div className={styles.libraryFoot}><span className={styles.liveDot} /> Repository contents loaded</div>
@@ -581,7 +774,7 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
       <section className={styles.analytics}><div className={styles.analyticsHeading}><div><span className={styles.kicker}>REPOSITORY INSIGHTS</span><h2>Knowledge coverage</h2><p>Live counts calculated from each document’s repository folder path.</p></div><div className={styles.totalMetric}><strong>{this.scopedFiles.length}</strong><span>TOTAL DOCUMENTS</span></div></div><div className={styles.analyticsGrid}><div className={styles.analyticsCard}><h3>Documents by department</h3><p>Where organisational knowledge is currently stored</p>{this.departmentStats.map(item => <div className={styles.statRow} key={item.name}><div><span>{item.name}</span><b>{item.count}</b></div><div className={styles.barTrack}><i style={{ width: `${(item.count / maxDept) * 100}%` }} /></div></div>)}</div><div className={styles.analyticsCard}><h3>Documents by category</h3><p>Content mix across the repository</p>{this.categoryStats.map(item => <div className={styles.statRow} key={item.name}><div><span>{item.name}</span><b>{item.count}</b></div><div className={styles.barTrack}><i style={{ width: `${(item.count / maxCat) * 100}%` }} /></div></div>)}</div><div className={styles.analyticsCard}><h3>Operations capabilities</h3><p>Knowledge coverage across Operations sub-departments</p>{this.operationsStats.map(item => <div className={styles.statRow} key={item.name}><div><span>{item.name}</span><b>{item.count}</b></div><div className={styles.barTrack}><i style={{ width: `${(item.count / maxOps) * 100}%` }} /></div></div>)}</div></div><div className={styles.analyticsNote}>Department, sub-department and category counts are inferred from folder locations. Descriptions and selected tags are stored in a small application index file in the repository root.</div></section>
       </>}
       {this.state.accessFile && <div className={styles.metadataModal} role="dialog" aria-modal="true" aria-label="Manage document confidentiality"><section className={styles.metadataDialog}><div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:12}}><div><span className={styles.kicker}>DOCUMENT CONFIDENTIALITY</span><h2 style={{margin:'6px 0'}}>Manage document access</h2><p style={{margin:0,color:'#64748b'}}>{this.state.accessFile.Name}</p></div><button className={styles.refresh} disabled={this.state.accessSaving} onClick={()=>this.setState({accessFile:undefined})}>Close ✕</button></div><div className={styles.metadataFormScroll}><div className={styles.analyticsCard} style={{marginTop:18}}><p>SharePoint permissions are applied to the document itself. These permissions also govern direct SharePoint links.</p><label className={styles.field}>Confidentiality level<select value={this.state.accessLevel} onChange={e=>this.setState({accessLevel:e.target.value as any})}><option value="Company-wide">Company-wide</option><option value="Restricted">Restricted</option><option value="Leadership Only">Leadership Only</option></select></label>{this.state.accessLevel!=='Company-wide' && <>{this.state.accessLevel==='Restricted' && <label className={styles.field}>Authorised SharePoint group names<textarea rows={3} value={this.state.accessGroups.join('\n')} onChange={e=>this.setState({accessGroups:e.target.value.split(/[,;\n]/).map(x=>x.trim()).filter(Boolean)})} placeholder="Enter exact SharePoint group titles, one per line"/><small>Enter the exact existing SharePoint group names that should have read access. These are document-audience groups, not automatically the Kapture Admins groups.</small></label>}<div className={styles.field + ' ' + styles.peoplePickerField}><span>Additional authorised employees</span><div className={styles.peoplePickerBox}>{this.state.selectedAccessPeople.map(person=><span className={styles.peoplePickerChip} key={person.email}>{person.displayText} <small>{person.email}</small><button type="button" aria-label={'Remove ' + person.email} onClick={()=>this.removeAccessPerson(person.email)}>×</button></span>)}<input type="text" value={this.state.accessEmailQuery} onChange={e=>this.searchAccessPeople(e.target.value)} onKeyDown={e=>{if(e.key==='Enter' && this.state.accessEmailSuggestions.length){e.preventDefault();this.addAccessPerson(this.state.accessEmailSuggestions[0]);}}} placeholder="Start typing a name or email address…" autoComplete="off"/></div>{this.state.accessEmailSearchLoading && <small>Searching your organisation directory…</small>}{this.state.accessEmailSuggestions.length>0 && <div className={styles.peoplePickerSuggestions} role="listbox">{this.state.accessEmailSuggestions.map(person=><button type="button" role="option" key={person.key} onClick={()=>this.addAccessPerson(person)}><strong>{person.displayText}</strong><small>{person.email}</small></button>)}</div>}{!this.state.accessEmailSearchLoading && this.state.accessEmailSearchError && <small style={{color:'#b42318'}}>{this.state.accessEmailSearchError}</small>}{!this.state.accessEmailSearchLoading && !this.state.accessEmailSearchError && this.state.accessEmailQuery.trim().length>=2 && this.state.accessEmailSuggestions.length===0 && <small>No directory matches returned. Try the employee's name or a shorter part of the email address. If the employee still cannot be found, use manual entry.</small>}<small>Select an employee from the SharePoint directory suggestions. You can select multiple people.</small><details className={styles.manualEmailEntry}><summary>Enter email address manually</summary><textarea rows={2} value={this.state.accessEmails} onChange={e=>this.setState({accessEmails:e.target.value})} placeholder="employee@indovance.com, another@indovance.com"/><small>Use this only when directory search does not return the employee.</small></details></div><p style={{fontSize:12,color:'#64748b'}}>{this.state.accessLevel==='Leadership Only'?'Leadership Only uses the Kapture Leadership SharePoint group. ':''}Kapture Super Admins retain full control. Selected departments and individuals receive read access. Department Admins are not automatically granted access merely because they administer a department.</p></>}</div></div><div className={styles.settingsActions}><button className={styles.primary} disabled={this.state.accessSaving} onClick={this.applyDocumentAccess}>{this.state.accessSaving?'Applying SharePoint permissions…':'Apply confidentiality settings'}</button><small>Company-wide restores inherited folder permissions. Restricted and Leadership Only break inheritance on this document and grant access only to the selected audience and Kapture Super Admins. Verify that the named SharePoint groups exist before applying.</small></div></section></div>}
-      {this.state.editingFile && <div className={styles.metadataModal} role="dialog" aria-modal="true" aria-label="Edit document metadata"><section className={styles.metadataDialog}><div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:12}}><div><span className={styles.kicker}>REPOSITORY METADATA</span><h2 style={{margin:'6px 0'}}>Edit document details</h2><p style={{margin:0,color:'#64748b'}}>{this.state.editingFile.Name}</p></div><button className={styles.refresh} onClick={()=>this.setState({editingFile:undefined})}>Close ✕</button></div><div className={styles.metadataFormScroll}><div className={styles.settingsGrid} style={{marginTop:18}}><label className={styles.field}>Display title<input value={this.state.editTitle} onChange={e=>this.setState({editTitle:e.target.value})}/></label><label className={styles.field}>Department<select value={this.state.editDepartment} onChange={e=>this.setState({editDepartment:e.target.value,editSubDepartment:''})}><option value="">Select department</option>{DEPARTMENTS.filter(d=>this.state.isSuperAdmin||this.state.allowedDepartments.indexOf(d)>=0).map(d=><option key={d} value={d}>{d}</option>)}</select></label>{this.state.editDepartment==='Operations'&&<label className={styles.field}>Operations sub-department<select value={this.state.editSubDepartment} onChange={e=>this.setState({editSubDepartment:e.target.value})}><option value="">Select sub-department</option>{OPERATIONS.map(d=><option key={d} value={d}>{d}</option>)}</select></label>}<label className={styles.field}>Category<select value={this.state.editCategory} onChange={e=>this.setState({editCategory:e.target.value})}><option value="">Select category</option>{CATEGORIES.map(c=><option key={c} value={c}>{c}</option>)}</select></label><label className={`${styles.field} ${styles.full}`}>Description<textarea rows={3} value={this.state.editDescription} onChange={e=>this.setState({editDescription:e.target.value})}/></label><div className={`${styles.field} ${styles.full}`}><span className={styles.fieldLabel}>Tags <small>Select predefined tags or add your own</small></span><div className={styles.tagPicker}>{[...TAG_OPTIONS, ...this.state.customTagOptions.filter(tag => TAG_OPTIONS.indexOf(tag) < 0)].map(tag=>{const selected=this.state.editTags.split(/[;,]/).some(t=>t.trim().toLowerCase()===tag.toLowerCase());return <button type="button" key={tag} className={`${styles.tagOption} ${selected?styles.tagSelected:''}`} onClick={()=>this.toggleEditTag(tag)}>{selected?'✓ ':'＋ '}{tag}</button>;})}</div><div style={{display:'flex',gap:8,marginTop:9}}><input aria-label="Add custom metadata tag" value={this.state.customTagInput} onChange={e=>this.setState({customTagInput:e.target.value})} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();this.addEditCustomTag();}}} placeholder="Add a custom tag…" style={{flex:1,minWidth:0,padding:'9px 11px',border:'1px solid #dbe1e8',borderRadius:8}}/><button type="button" className={styles.refresh} onClick={this.addEditCustomTag}>＋ Add tag</button></div><small>Selected: {this.state.editTags || 'No tags selected'}</small></div><label className={styles.settingToggle}><input type="checkbox" checked={this.state.editMustRead} onChange={e=>this.setState({editMustRead:e.target.checked})}/> Mark as must-read</label></div></div><div className={styles.settingsActions}><button className={styles.primary} disabled={this.state.metadataSaving} onClick={this.saveMetadata}>{this.state.metadataSaving?'Saving…':'Save metadata'}</button><small>Metadata is saved in _KaptureIndex.json. If department, sub-department or category changes, the SharePoint file is moved into the matching repository folder. SharePoint permissions remain the access boundary.</small></div></section></div>}
+      {this.state.editingFile && <div className={styles.metadataModal} role="dialog" aria-modal="true" aria-label="Edit document metadata"><section className={styles.metadataDialog}><div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:12}}><div><span className={styles.kicker}>REPOSITORY METADATA</span><h2 style={{margin:'6px 0'}}>Edit document details</h2><p style={{margin:0,color:'#64748b'}}>{this.state.editingFile.Name}</p></div><button className={styles.refresh} onClick={()=>this.setState({editingFile:undefined})}>Close ✕</button></div><div className={styles.metadataFormScroll}><div className={styles.settingsGrid} style={{marginTop:18}}><label className={styles.field}>Display title<input value={this.state.editTitle} onChange={e=>this.setState({editTitle:e.target.value})}/></label><label className={styles.field}>Department<select value={this.state.editDepartment} onChange={e=>this.setState({editDepartment:e.target.value,editSubDepartment:''})}><option value="">Select department</option>{DEPARTMENTS.filter(d=>this.state.isSuperAdmin||this.state.allowedDepartments.indexOf(d)>=0).map(d=><option key={d} value={d}>{d}</option>)}</select></label>{this.state.editDepartment==='Operations'&&<label className={styles.field}>Operations sub-department<select value={this.state.editSubDepartment} onChange={e=>this.setState({editSubDepartment:e.target.value})}><option value="">Select sub-department</option>{OPERATIONS.map(d=><option key={d} value={d}>{d}</option>)}</select></label>}<label className={styles.field}>Category<select value={this.state.editCategory} onChange={e=>this.setState({editCategory:e.target.value})}><option value="">Select category</option>{CATEGORIES.map(c=><option key={c} value={c}>{c}</option>)}</select></label><label className={`${styles.field} ${styles.full}`}>Description<textarea rows={3} value={this.state.editDescription} onChange={e=>this.setState({editDescription:e.target.value})}/></label><div className={`${styles.field} ${styles.full}`}><span className={styles.fieldLabel}>Tags <small>Select predefined tags or add your own</small></span><div className={styles.tagPicker}>{[...TAG_OPTIONS, ...this.state.customTagOptions.filter(tag => TAG_OPTIONS.indexOf(tag) < 0)].map(tag=>{const selected=this.state.editTags.split(/[;,]/).some(t=>t.trim().toLowerCase()===tag.toLowerCase());return <button type="button" key={tag} className={`${styles.tagOption} ${selected?styles.tagSelected:''}`} onClick={()=>this.toggleEditTag(tag)}>{selected?'✓ ':'＋ '}{tag}</button>;})}</div><div style={{display:'flex',gap:8,marginTop:9}}><input aria-label="Add custom metadata tag" value={this.state.customTagInput} onChange={e=>this.setState({customTagInput:e.target.value})} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();this.addEditCustomTag();}}} placeholder="Add a custom tag…" style={{flex:1,minWidth:0,padding:'9px 11px',border:'1px solid #dbe1e8',borderRadius:8}}/><button type="button" className={styles.refresh} onClick={this.addEditCustomTag}>＋ Add tag</button></div><small>Selected: {this.state.editTags || 'No tags selected'}</small></div><label className={styles.settingToggle}><input type="checkbox" checked={this.state.editMustRead} onChange={e=>this.setState({editMustRead:e.target.checked})}/> Mark as must-read</label></div></div><div className={styles.settingsActions}><button className={styles.primary} disabled={this.state.metadataSaving} onClick={this.saveMetadata}>{this.state.metadataSaving?'Saving…':'Save metadata'}</button><small>General metadata is saved in _KaptureIndex.json; confidential metadata stays in a permission-protected sidecar. If department, sub-department or category changes, the SharePoint file is moved into the matching repository folder.</small></div></section></div>}
       {this.state.previewFile && <div className={styles.readerShell}><header className={styles.readerHeader}><button className={styles.refresh} onClick={this.closeReader}>← Back to repository</button><div><strong>{this.state.previewFile.Name}</strong><small>INDOVANCE KNOWLEDGE HUB · DOCUMENT READER</small></div><button className={styles.refresh} onClick={this.closeReader}>Close ✕</button></header><main className={styles.readerContent}>{this.state.previewLoading ? <div className={styles.empty}>Preparing your document…</div> : this.state.previewError ? <div className={styles.error}>{this.state.previewError}</div> : this.state.readerHtml ? <article className={styles.readerArticle} dangerouslySetInnerHTML={{ __html: this.state.readerHtml }} /> : this.state.readerPages.length ? <div className={styles.readerPdf}>{this.state.readerPages.map((src,index)=><section key={index}><span>PAGE {index+1} OF {this.state.readerPages.length}</span><img src={src} alt={`Original PDF page ${index+1}`} /></section>)}</div> : this.state.previewUrl ? (['mp4','m4v','mov','webm','ogv','avi','wmv','mkv','mpeg','mpg'].indexOf(((this.state.previewFile && this.state.previewFile.Name) || '').split('.').pop()!.toLowerCase()) >= 0 ? <div className={styles.readerVideo}><video controls playsInline preload="metadata" src={this.state.previewUrl}>Your browser cannot play this video format.</video><p>Playback is streamed from SharePoint. If your browser does not support this codec, use the original file in SharePoint.</p></div> : <a href={this.state.previewUrl} target="_blank" rel="noopener noreferrer">Open original file</a>) : null}</main></div>}<footer className={styles.footer}><span>INDOVANCE <b>·</b> KNOWLEDGE OPERATIONS</span><span>Built for sharing what we know.</span></footer>
     </div>;
   }
