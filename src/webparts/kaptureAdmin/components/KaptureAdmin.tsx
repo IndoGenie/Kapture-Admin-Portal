@@ -1,4 +1,5 @@
 import * as React from 'react';
+import * as XLSX from 'xlsx';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf';
 import pdfjsWorker from 'pdfjs-dist/legacy/build/pdf.worker.entry';
 import { SPHttpClient, SPHttpClientResponse } from '@microsoft/sp-http';
@@ -8,7 +9,7 @@ import { renderKaptureKnowledge } from './KaptureKnowledgeRenderer';
 
 const DEPARTMENTS: string[] = ['HR', 'Finance', 'Marketing', 'Sales', 'Training and Development', 'IT', 'BES', 'AI', 'Technology', 'Operations'];
 const OPERATIONS: string[] = ['Land Survey', 'Land Development', 'Structural', 'Visual Engineering', 'Mechanical', 'Building Services', 'Construction Engineering', 'Water and Drainage', 'Energy and Utilities', 'Heavy Civil and Infra'];
-const CATEGORIES: string[] = ['SOP', 'Policy', 'Standards', 'Training Material', 'Video & Recorded Sessions', 'Work Instructions', 'Guidelines', 'Templates & Forms', 'Project Reference', 'Technical Documentation', 'Other'];
+const CATEGORIES: string[] = ['SOP', 'Policy', 'Standards', 'Training Material', 'Video & Recorded Sessions', 'Work Instructions', 'Guidelines', 'Templates & Forms', 'Project Reference', 'Technical Documentation', 'Work Order Form', 'Other'];
 const TAG_OPTIONS: string[] = ['Process', 'Project', 'Client', 'Internal', 'Reference', 'Checklist', 'Guide', 'Template', 'CAD', 'BIM', 'Revit', 'AutoCAD', 'Structural', 'Mechanical', 'Quality', 'Delivery', 'Onboarding', 'Training', 'Best Practice', 'Lessons Learned', 'Troubleshooting', 'Safety', 'Compliance', 'Design', 'Engineering'];
 
 interface IKaptureCollection { id: string; title: string; description?: string; paths?: string[]; department?: string; category?: string; mustRead?: boolean; }
@@ -18,7 +19,7 @@ const DEFAULT_CONFIG: IKaptureConfig = { primaryColor: '#e33237', accentColor: '
 interface IState {
   activeView: 'workspace' | 'settings' | 'insights'; accessFile?: IKnowledgeFile; accessLevel: 'Company-wide' | 'Restricted' | 'Leadership Only'; accessGroups: string[]; accessEmails: string; accessEmailQuery: string; accessEmailSuggestions: IAccessPersonSuggestion[]; accessEmailSearchLoading: boolean; accessEmailSearchError: string; selectedAccessPeople: IAccessPersonSuggestion[]; accessSaving: boolean; isSuperAdmin: boolean; allowedDepartments: string[]; canUpload: boolean; configLoading: boolean; configSaving: boolean; config: IKaptureConfig; configMessage: string; feedbackLoading: boolean; feedbackError: string; feedbackItems: any[]; feedbackSearch: string; feedbackDepartment: string; feedbackVote: string; articlePage: number; recentPage: number; customTagInput: string; customTagOptions: string[]; synonymsText: string;
   files: IKnowledgeFile[]; loading: boolean; uploading: boolean; editingFile?: IKnowledgeFile; editTitle: string; editDepartment: string; editSubDepartment: string; editCategory: string; editDescription: string; editTags: string; editMustRead: boolean; metadataSaving: boolean; message: string; error: string;
-  selectedFile?: File; selectedFiles: File[]; failedFiles: File[]; uploadProgress: string; page: number; pageSize: number; previewFile?: IKnowledgeFile; previewUrl: string; previewLoading: boolean; previewError: string; readerPages: string[]; readerHtml: string; department: string; subDepartment: string; category: string; description: string; tags: string[]; search: string; filterDepartment: string; filterCategory: string; manifest: { [name: string]: { department: string; subDepartment: string; category: string; description: string; tags: string; displayTitle?: string; mustRead?: boolean } };
+  selectedFile?: File; selectedFiles: File[]; failedFiles: File[]; uploadProgress: string; page: number; pageSize: number; previewFile?: IKnowledgeFile; previewUrl: string; previewLoading: boolean; previewError: string; readerPages: string[]; readerHtml: string; department: string; subDepartment: string; category: string; description: string; tags: string[]; search: string; filterDepartment: string; filterCategory: string; manifest: { [name: string]: { department: string; subDepartment: string; category: string; description: string; tags: string; displayTitle?: string; mustRead?: boolean; confidential?: boolean; authorizedGroups?: string[]; authorizedEmails?: string[] } };
   uploadDisplayTitle: string; uploadMustRead: boolean;
 }
 
@@ -618,15 +619,37 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
   }
   private onManifestChange = async (event: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
     const file = event.target.files && event.target.files[0]; if (!file) return;
-    try { const rows = this.parseCsv(await file.text()); if (rows.length < 2) throw new Error('The manifest has no document rows.'); const headers = rows[0].map(h => h.trim().toLowerCase()); const col = (name: string) => headers.indexOf(name.toLowerCase());
+    try {
+      const isExcel = /\.(xlsx|xls)$/i.test(file.name);
+      let rows: any[][];
+      if (isExcel) {
+        const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+        const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+        if (!firstSheet) throw new Error('The Excel manifest does not contain a worksheet.');
+        rows = XLSX.utils.sheet_to_json(firstSheet, { header: 1, raw: false, defval: '' }) as any[][];
+      } else rows = this.parseCsv(await file.text());
+      if (rows.length < 2) throw new Error('The manifest has no document rows.');
+      const headers = rows[0].map(h => String(h || '').trim().toLowerCase()); const col = (name: string) => headers.indexOf(name.toLowerCase());
       if (col('filename') < 0 || col('department') < 0 || col('category') < 0) throw new Error('Manifest must include FileName, Department and Category columns.');
-      const manifest: any = {}; rows.slice(1).forEach(r => { const name = (r[col('filename')] || '').trim(); if (name) manifest[name] = { department: (r[col('department')] || '').trim(), subDepartment: col('subdepartment') >= 0 ? (r[col('subdepartment')] || '').trim() : '', category: (r[col('category')] || '').trim(), description: col('description') >= 0 ? (r[col('description')] || '').trim() : '', tags: col('tags') >= 0 ? (r[col('tags')] || '').trim() : '', displayTitle: col('displaytitle') >= 0 ? (r[col('displaytitle')] || '').trim() : '', mustRead: col('mustread') >= 0 ? /^(true|yes|1)$/i.test((r[col('mustread')] || '').trim()) : false }; });
-      this.setState({ manifest, message: `Loaded metadata for ${Object.keys(manifest).length} files from the manifest.`, error: '' });
+      const splitValues = (value: any): string[] => String(value || '').split(/[;,\n]/).map(v => v.trim()).filter(Boolean);
+      const manifest: any = {};
+      rows.slice(1).forEach(r => {
+        const value = (name: string): string => col(name) >= 0 ? String(r[col(name)] || '').trim() : '';
+        const name = value('filename'); if (!name) return;
+        const confidentialValue = value('confidential').toLowerCase();
+        if (confidentialValue && !/^(yes|no|true|false|1|0)$/i.test(confidentialValue)) throw new Error(`Confidential must be Yes or No for ${name}.`);
+        manifest[name] = {
+          department: value('department'), subDepartment: value('subdepartment'), category: value('category'), description: value('description'), tags: value('tags'), displayTitle: value('displaytitle'),
+          mustRead: /^(true|yes|1)$/i.test(value('mustread')), confidential: /^(true|yes|1)$/i.test(confidentialValue),
+          authorizedGroups: splitValues(value('authorizedgroups')), authorizedEmails: splitValues(value('authorizedemails'))
+        };
+      });
+      this.setState({ manifest, message: `Loaded metadata for ${Object.keys(manifest).length} files from the ${isExcel ? 'Excel' : 'CSV'} manifest. Confidential rows require authorised groups or email addresses.`, error: '' });
     } catch (e) { this.setState({ error: e instanceof Error ? e.message : 'Could not read manifest.' }); }
     event.target.value = '';
   };
   private downloadManifestTemplate = (): void => {
-    const csv = 'FileName,DisplayTitle,Department,SubDepartment,Category,Description,Tags,MustRead\r\n"Example-SOP.pdf","Engineering SOP",Mechanical,,SOP,"Purpose and scope","Process; Quality",Yes\r\n"Example-Training.pdf","Building Services Training",Operations,"Building Services","Training Material","Training reference","Training; Reference",No';
+    const csv = 'FileName,DisplayTitle,Department,SubDepartment,Category,Description,Tags,MustRead,Confidential,AuthorizedGroups,AuthorizedEmails\r\n"Example-SOP.pdf","Engineering SOP",Operations,Mechanical,SOP,"Purpose and scope","Process; Quality",Yes,No,,\r\n"Example-Work-Order.pdf","Mechanical Work Order",Operations,Mechanical,"Work Order Form","Customer work order","Mechanical; Work Order",No,Yes,"Kapture Admins - Operations",';
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = 'Kapture-Bulk-Upload-Manifest.csv'; a.click(); URL.revokeObjectURL(url);
   };
   private async uploadBatch(): Promise<void> {
@@ -634,22 +657,50 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
     if (!files.length) { this.setState({ error: 'Choose one or more files before uploading.' }); return; }
     if (!this.state.canUpload) { this.setState({ error: 'Your account is not assigned as a Kapture Super Admin or Department Admin.' }); return; }
     if (!Object.keys(this.state.manifest).length && (!this.state.department || !this.state.category || (this.state.department === 'Operations' && !this.state.subDepartment))) { this.setState({ error: 'Choose department, Operations sub-department (if applicable) and category, or upload a completed CSV manifest.' }); return; }
-    const failures: File[] = []; let completed = 0; let uploadedCount = 0;
+    const failures: File[] = []; const failureDetails: string[] = []; let completed = 0; let uploadedCount = 0;
     const pendingIndexEntries: { [url: string]: any } = {};
     this.setState({ uploading: true, error: '', message: '', uploadProgress: `Preparing ${files.length} files…` });
     for (const file of files) {
-      const meta = this.state.manifest[file.name] || { department: this.state.department, subDepartment: this.state.subDepartment, category: this.state.category, description: this.state.description, tags: this.state.tags.join('; '), displayTitle: files.length === 1 ? this.state.uploadDisplayTitle : '', mustRead: this.state.uploadMustRead };
-      if (!meta.department || DEPARTMENTS.indexOf(meta.department) < 0 || (!this.state.isSuperAdmin && this.state.allowedDepartments.indexOf(meta.department) < 0) || !meta.category || CATEGORIES.indexOf(meta.category) < 0 || (meta.department === 'Operations' && OPERATIONS.indexOf(meta.subDepartment) < 0)) { failures.push(file); completed++; this.setState({ uploadProgress: `${completed} of ${files.length} checked · ${file.name} needs valid manifest metadata` }); continue; }
+      const meta: any = this.state.manifest[file.name] || { department: this.state.department, subDepartment: this.state.subDepartment, category: this.state.category, description: this.state.description, tags: this.state.tags.join('; '), displayTitle: files.length === 1 ? this.state.uploadDisplayTitle : '', mustRead: this.state.uploadMustRead, confidential: false, authorizedGroups: [], authorizedEmails: [] };
+      if (!meta.department || DEPARTMENTS.indexOf(meta.department) < 0 || (!this.state.isSuperAdmin && this.state.allowedDepartments.indexOf(meta.department) < 0) || !meta.category || CATEGORIES.indexOf(meta.category) < 0 || (meta.department === 'Operations' && OPERATIONS.indexOf(meta.subDepartment) < 0)) { failures.push(file); failureDetails.push(`${file.name}: missing or invalid department, sub-department or category.`); completed++; this.setState({ uploadProgress: `${completed} of ${files.length} checked · ${file.name} needs valid manifest metadata` }); continue; }
+      if (meta.confidential && (!this.state.isSuperAdmin || !(meta.authorizedGroups || []).length && !(meta.authorizedEmails || []).length)) { failures.push(file); failureDetails.push(`${file.name}: confidential uploads require a Kapture Super Admin and at least one AuthorizedGroups or AuthorizedEmails value.`); completed++; this.setState({ uploadProgress: `${completed} of ${files.length} checked · ${file.name} is confidential and requires explicit authorised users/groups` }); continue; }
+      let uploadedFileUrl = '';
       try {
         const root = this.props.repositoryFolder.replace(/\/$/, ''); let destination = root;
         await this.ensureFolder(destination); if (meta.department === 'Operations') { destination += '/Operations'; await this.ensureFolder(destination); destination += `/${meta.subDepartment}`; await this.ensureFolder(destination); } else { destination += `/${meta.department}`; await this.ensureFolder(destination); }
         destination += `/${meta.category}`; await this.ensureFolder(destination);
         const uploadUrl = this.api(`/web/GetFolderByServerRelativeUrl('${this.escapeOData(destination)}')/Files/add(url='${this.escapeOData(file.name)}',overwrite=false)`);
         const response = await this.request(uploadUrl, 'POST', file); if (!response.ok) throw new Error(`SharePoint upload returned ${response.status}`);
-        const uploaded: any = await response.json(); const fileUrl = uploaded.ServerRelativeUrl || `${destination}/${file.name}`;
-        pendingIndexEntries[fileUrl] = { department: meta.department, subDepartment: meta.subDepartment, category: meta.category, description: meta.description || '', tags: meta.tags || '', displayTitle: (meta.displayTitle || '').trim() || file.name, mustRead: !!meta.mustRead, updated: new Date().toISOString() };
+        const uploaded: any = await response.json(); const fileUrl = uploaded.ServerRelativeUrl || `${destination}/${file.name}`; uploadedFileUrl = fileUrl;
+        const record: any = { department: meta.department, subDepartment: meta.subDepartment, category: meta.category, description: meta.description || '', tags: meta.tags || '', displayTitle: (meta.displayTitle || '').trim() || file.name, mustRead: !!meta.mustRead, confidential: !!meta.confidential, updated: new Date().toISOString(), updatedBy: this.props.displayName || 'Kapture Admin' };
+        if (meta.confidential) {
+          const groups = Array.from(new Set((meta.authorizedGroups || []).map((v: string) => String(v).trim()).filter(Boolean)));
+          const emails = Array.from(new Set((meta.authorizedEmails || []).map((v: string) => String(v).trim().toLowerCase()).filter(Boolean)));
+          record['confidentialityLevel'] = 'Restricted';
+          record['authorizedGroups'] = groups; record['authorizedEmails'] = emails;
+          // Apply the document ACL and protected metadata before reporting success.
+          await this.writeSecureMetadata(fileUrl, record, 'Restricted', groups, emails);
+          await this.applyPermissionsToItem(fileUrl, 'Restricted', groups, emails);
+        } else {
+          pendingIndexEntries[fileUrl] = record;
+        }
         uploadedCount++;
-      } catch (_) { failures.push(file); }
+      } catch (uploadError) {
+        // Fail closed: if a confidential upload could not be secured, remove the uploaded
+        // document rather than leaving it under inherited company-wide folder access.
+        if (uploadedFileUrl) {
+          try {
+            const sidecarPath = await this.secureMetadataPath(uploadedFileUrl, false);
+            await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(sidecarPath)}')`), 'POST', JSON.stringify({}), { 'X-HTTP-Method': 'DELETE', 'IF-MATCH': '*' });
+          } catch { /* Best-effort sidecar cleanup. */ }
+          try {
+            const removed = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(uploadedFileUrl)}')`), 'POST', JSON.stringify({}), { 'X-HTTP-Method': 'DELETE', 'IF-MATCH': '*' });
+            if (!removed.ok && meta.confidential) this.setState({ error: `SECURITY CHECK: ${file.name} could not be secured and SharePoint also refused cleanup (${removed.status}). Ask a Kapture Super Admin to immediately inspect its permissions.` });
+          } catch { if (meta.confidential) this.setState({ error: `SECURITY CHECK: ${file.name} could not be secured or automatically removed. Ask a Kapture Super Admin to immediately inspect its permissions.` }); }
+        }
+        failures.push(file);
+        failureDetails.push(`${file.name}: ${uploadError instanceof Error ? uploadError.message : 'SharePoint upload or permission operation failed.'}`);
+      }
       completed++; this.setState({ uploadProgress: `${completed} of ${files.length} processed · ${failures.length} failed` });
     }
     let indexWarning = '';
@@ -662,7 +713,7 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
         indexWarning = ` Metadata index update failed (${e instanceof Error ? e.message : 'SharePoint error'}). Files are uploaded, but descriptions and tags may not be searchable until the index is repaired.`;
       }
     }
-    this.setState({ uploading: false, failedFiles: failures, selectedFiles: failures, selectedFile: failures[0], uploadDisplayTitle: failures.length === 1 ? this.state.uploadDisplayTitle : '', message: `${uploadedCount} of ${files.length} files uploaded successfully.${failures.length ? ` ${failures.length} failed; use Retry failed files after checking their metadata or permissions.` : ''}${indexWarning}`, error: failures.length ? 'Some files could not be uploaded. Successful files have been retained and will not be retried.' : '', uploadProgress: '' });
+    this.setState({ uploading: false, failedFiles: failures, selectedFiles: failures, selectedFile: failures[0], uploadDisplayTitle: failures.length === 1 ? this.state.uploadDisplayTitle : '', message: `${uploadedCount} of ${files.length} files uploaded successfully.${failures.length ? ` ${failures.length} failed; use Retry failed files after checking their metadata or permissions.` : ''}${indexWarning}`, error: failures.length ? `Some files could not be uploaded. ${failureDetails.join(' ')}` : '', uploadProgress: '' });
     await this.loadFiles();
   }
   private async upload(): Promise<void> { return this.uploadBatch(); }
@@ -763,7 +814,7 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
             <label className={styles.field}>Display title <input value={this.state.uploadDisplayTitle} onChange={e=>this.setState({uploadDisplayTitle:e.target.value})} placeholder={this.state.selectedFiles.length===1 ? this.state.selectedFiles[0].name : 'Optional; use CSV for individual titles'} disabled={this.state.selectedFiles.length>1 && !Object.keys(this.state.manifest).length}/></label><label className={styles.settingToggle}><input type="checkbox" checked={this.state.uploadMustRead} onChange={e=>this.setState({uploadMustRead:e.target.checked})}/> Mark as must-read {this.state.selectedFiles.length>1 && !Object.keys(this.state.manifest).length ? '(applies to all files)' : ''}</label>
             <label className={`${styles.field} ${styles.full}`}>Description <textarea rows={2} value={this.state.description} onChange={e => this.setState({ description: e.target.value })} placeholder="What is this resource about? (optional)" /></label>
             <div className={`${styles.field} ${styles.full}`}><span className={styles.fieldLabel}>Suggested tags <small>Select all that apply or add your own</small></span><div className={styles.tagPicker}>{[...TAG_OPTIONS, ...this.state.customTagOptions.filter(tag => TAG_OPTIONS.indexOf(tag) < 0)].map(tag => <button type="button" key={tag} className={`${styles.tagOption} ${this.state.tags.indexOf(tag) >= 0 ? styles.tagSelected : ''}`} onClick={() => this.toggleTag(tag)}>{this.state.tags.indexOf(tag) >= 0 ? '✓ ' : '+ '}{tag}</button>)}</div><div style={{display:'flex',gap:8,marginTop:9}}><input aria-label="Custom tag" value={this.state.customTagInput} onChange={e=>this.setState({customTagInput:e.target.value})} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();this.addCustomTag();}}} placeholder="Add a custom tag…" style={{flex:1,minWidth:0,padding:'9px 11px',border:'1px solid #dbe1e8',borderRadius:8}}/><button type="button" className={styles.refresh} onClick={this.addCustomTag}>＋ Add tag</button></div>{this.state.tags.length>0&&<div style={{display:'flex',gap:6,flexWrap:'wrap',marginTop:8}}>{this.state.tags.map(tag=><button type="button" key={tag} className={`${styles.tagOption} ${styles.tagSelected}`} onClick={()=>this.toggleTag(tag)} title="Remove tag">{tag} ×</button>)}</div>}</div></div>
-          <div style={{display:'flex',gap:10,flexWrap:'wrap',margin:'12px 0'}}><button type="button" className={styles.refresh} onClick={this.downloadManifestTemplate}>Download Excel-compatible CSV template</button><label className={styles.refresh} style={{cursor:'pointer'}}>Import completed manifest<input type="file" accept=".csv,text/csv" onChange={this.onManifestChange} style={{display:'none'}} /></label></div><small style={{display:'block',color:'#64748b',marginBottom:10}}>{Object.keys(this.state.manifest).length ? `Manifest loaded: ${Object.keys(this.state.manifest).length} filename mappings. Filenames must match exactly.` : 'Use common metadata for the whole batch, or import a CSV manifest (opens in Excel) for different metadata per file.'}</small><button className={styles.primary} disabled={this.state.uploading || !this.state.canUpload} onClick={() => this.upload()}>{this.state.uploading ? <><span className={styles.spinner} /> Uploading batch…</> : this.state.failedFiles.length ? `Retry ${this.state.failedFiles.length} failed files →` : `Upload ${this.state.selectedFiles.length || ''} files to repository →`}</button>
+          <div style={{display:'flex',gap:10,flexWrap:'wrap',margin:'12px 0'}}><button type="button" className={styles.refresh} onClick={this.downloadManifestTemplate}>Download Excel-compatible CSV template</button><label className={styles.refresh} style={{cursor:'pointer'}}>Import completed manifest<input type="file" accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={this.onManifestChange} style={{display:'none'}} /></label></div><small style={{display:'block',color:'#64748b',marginBottom:10}}>{Object.keys(this.state.manifest).length ? `Manifest loaded: ${Object.keys(this.state.manifest).length} filename mappings. Filenames must match exactly.` : 'Use common metadata for the whole batch, or import an Excel/CSV manifest. Confidential rows must include AuthorizedGroups or AuthorizedEmails and can currently be uploaded by Kapture Super Admins.'}</small><button className={styles.primary} disabled={this.state.uploading || !this.state.canUpload} onClick={() => this.upload()}>{this.state.uploading ? <><span className={styles.spinner} /> Uploading batch…</> : this.state.failedFiles.length ? `Retry ${this.state.failedFiles.length} failed files →` : `Upload ${this.state.selectedFiles.length || ''} files to repository →`}</button>
           {this.state.uploadProgress && <div style={{marginTop:12,padding:12,background:'#f1f5f9',borderRadius:8,color:'#334155'}}>{this.state.uploadProgress}</div>}<div className={styles.secureNote}><span>▣</span> Files are stored in SharePoint folders. Access remains governed by your organisation's permissions.</div>
         </section>
         <section className={styles.libraryCard}><div className={styles.libraryHead}><div><span className={styles.kicker}>YOUR CONTENT</span><h3>Repository documents</h3><p>Files stored in the knowledge repository. Select Edit metadata to update an existing document without re-uploading it.</p></div><div style={{display:'flex',alignItems:'center',gap:10}}>{this.state.isSuperAdmin && <button className={styles.refresh} disabled={this.state.metadataSaving || this.state.loading} onClick={this.reindexMissingMetadata}>↻ Re-index missing metadata</button>}<div className={styles.count}>{this.scopedFiles.length}<small>FILES</small></div></div></div>
