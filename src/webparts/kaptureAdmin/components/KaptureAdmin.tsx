@@ -674,8 +674,8 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
         const uploaded: any = await response.json(); const fileUrl = uploaded.ServerRelativeUrl || `${destination}/${file.name}`; uploadedFileUrl = fileUrl;
         const record: any = { department: meta.department, subDepartment: meta.subDepartment, category: meta.category, description: meta.description || '', tags: meta.tags || '', displayTitle: (meta.displayTitle || '').trim() || file.name, mustRead: !!meta.mustRead, confidential: !!meta.confidential, updated: new Date().toISOString(), updatedBy: this.props.displayName || 'Kapture Admin' };
         if (meta.confidential) {
-          const groups = Array.from(new Set((meta.authorizedGroups || []).map((v: string) => String(v).trim()).filter(Boolean)));
-          const emails = Array.from(new Set((meta.authorizedEmails || []).map((v: string) => String(v).trim().toLowerCase()).filter(Boolean)));
+          const groups: string[] = Array.from(new Set<string>((meta.authorizedGroups || []).map((v: string) => String(v).trim()).filter((v: string) => Boolean(v))));
+          const emails: string[] = Array.from(new Set<string>((meta.authorizedEmails || []).map((v: string) => String(v).trim().toLowerCase()).filter((v: string) => Boolean(v))));
           record['confidentialityLevel'] = 'Restricted';
           record['authorizedGroups'] = groups; record['authorizedEmails'] = emails;
           // Apply the document ACL and protected metadata before reporting success.
