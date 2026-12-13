@@ -2,6 +2,9 @@ name: Build Kapture Admin Portal SPFx Package
 on:
   push:
     branches: [main]
+    paths:
+      - 'Kapture-Admin-Portal-SPFx-Source*.zip'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,29 +15,44 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-      - name: Setup Node.js
+      - name: Locate and extract source ZIP
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          SOURCE_ZIP="$(find . -maxdepth 1 -type f -name 'Kapture-Admin-Portal-SPFx-Source*.zip' -printf '%f\n' | sort -V | tail -n 1)"
+          if [ -z "$SOURCE_ZIP" ]; then
+            echo "No Kapture Admin Portal source ZIP found in the repository root." >&2
+            exit 1
+          fi
+          mkdir -p source
+          unzip -q "$SOURCE_ZIP" -d source
+          PROJECT_DIR="$(find source -mindepth 1 -maxdepth 4 -type f -name package.json -printf '%h\n' | head -n 1)"
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "The source ZIP does not contain a project package.json." >&2
+            exit 1
+          fi
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          test -f "$PROJECT_DIR/config/package-solution.json"
+          test -f "$PROJECT_DIR/src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json"
+      - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '18.19.0'
-      - name: Verify project files
-        run: |
-          test -f package.json
-          test -f gulpfile.js
-          test -d src
-          test -d config
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
-      - name: Build and package
-        run: |
-          npx gulp clean
-          npx gulp bundle --ship
-          npx gulp package-solution --ship
-      - name: Verify package
-        run: test -s sharepoint/solution/kapture-admin-portal.sppkg
-      - name: Upload SPFx package
+        run: cd "$PROJECT_DIR" && npm install --no-audit --no-fund
+      - name: Clean project
+        run: cd "$PROJECT_DIR" && npx gulp clean
+      - name: Build SPFx solution
+        run: cd "$PROJECT_DIR" && npx gulp bundle --ship
+      - name: Package SharePoint application
+        run: cd "$PROJECT_DIR" && npx gulp package-solution --ship
+      - name: Verify generated package
+        run: test -s "$PROJECT_DIR/sharepoint/solution/kapture-admin-portal.sppkg"
+      - name: Upload SPFx package artifact
         uses: actions/upload-artifact@v4
         with:
           name: kapture-admin-portal-sppkg
-          path: sharepoint/solution/kapture-admin-portal.sppkg
+          path: ${{ env.PROJECT_DIR }}/sharepoint/solution/kapture-admin-portal.sppkg
           if-no-files-found: error
           retention-days: 14
