@@ -85,3 +85,12 @@ npx gulp package-solution --ship
 ```
 
 Only deploy `sharepoint/solution/kapture-admin-portal.sppkg` after the workflow and tenant acceptance checklist pass.
+
+
+## v0.6.5.0 — Direct SharePoint import
+- Use **Import directly from SharePoint** in the upload workspace to browse document libraries on the current Kapture site.
+- Select individual files or recursively select all files in a folder and its subfolders.
+- Import copies files server-to-server into the configured Kapture Knowledge Repository; administrators do not download and re-upload files.
+- The selected batch uses the destination Department, Category and confidentiality metadata in the upload form. Duplicate destination filenames are skipped without overwriting.
+- Review confidentiality carefully: copied files inherit destination folder permissions. The importer does not automatically preserve unique source item permissions.
+- See `RELEASE-NOTES-v0.6.5.0.md` for scope and validation limitations.
