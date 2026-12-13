@@ -1,3 +1,7 @@
+# Kapture Admin Portal SPFx — v0.6.6.0
+
+Current release: SharePoint manifest-based bulk import. See `RELEASE-NOTES-v0.6.6.0.md` and `BUILD-AND-TEST-v0.6.6.0.md` for the new workflow and acceptance tests. Historical release notes below are retained for traceability.
+
 # Kapture Admin Portal SPFx — v0.5.0.0
 
 Super Admin platform-settings release based on v0.4.4.0. Existing SharePoint solution ID, web-part ID, repository folder and `_KaptureIndex.json` upload workflow are preserved.
