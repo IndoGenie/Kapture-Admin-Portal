@@ -4,7 +4,10 @@ on:
   push:
     branches: [main]
     paths:
-      - '**/Kapture-Admin-Portal-SPFx-Source*.zip'
+      - '**/src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json'
+      - '**/package.json'
+      - '**/package-lock.json'
+      - '**/config/package-solution.json'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
@@ -14,35 +17,35 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Locate and extract Kapture Admin Portal source archive
+      - name: Locate extracted Kapture Admin Portal SPFx project
         id: source
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t ZIP_FILES < <(find . -type f -iname 'Kapture-Admin-Portal-SPFx-Source*.zip' -not -path './.git/*' | sort -V)
-          if [ "${#ZIP_FILES[@]}" -eq 0 ]; then
-            echo "::error::No Kapture Admin Portal source ZIP found. Upload and commit Kapture-Admin-Portal-SPFx-Source-v0.6.8.0-SharePoint-Bulk-Import-Security-Fix.zip, then rerun this workflow."
+          mapfile -t MANIFESTS < <(find . -type f -path '*/src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json' -not -path './.git/*' | sort)
+          if [ "${#MANIFESTS[@]}" -eq 0 ]; then
+            echo "::error::Could not find src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json. Upload the extracted project folder (including package.json, config/, and src/) into this repository, then rerun the workflow."
+            echo "Repository files at root:"
+            ls -la
             exit 1
           fi
-          SOURCE_ZIP="${ZIP_FILES[-1]}"
-          echo "Using source archive: $SOURCE_ZIP"
-          mkdir -p "$RUNNER_TEMP/kapture-source"
-          unzip -q "$SOURCE_ZIP" -d "$RUNNER_TEMP/kapture-source"
-          MANIFEST="$(find "$RUNNER_TEMP/kapture-source" -type f -path '*/src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json' -print -quit)"
-          if [ -z "$MANIFEST" ]; then
-            echo "::error::The selected archive does not contain the Kapture Admin SPFx web-part manifest."
+          if [ "${#MANIFESTS[@]}" -gt 1 ]; then
+            echo "::error::More than one Kapture Admin SPFx project was found. Keep only the intended v0.6.8.0 project in the repository."
+            printf '%s\n' "${MANIFESTS[@]}"
             exit 1
           fi
+          MANIFEST="${MANIFESTS[0]}"
           PROJECT_DIR="${MANIFEST%/src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json}"
           test -s "$PROJECT_DIR/package.json"
           test -s "$PROJECT_DIR/config/package-solution.json"
           node -e "const p=require(process.argv[1]); if(p.version!=='0.6.8.0') { console.error('Expected source package 0.6.8.0, found '+p.version); process.exit(1); }" "$PROJECT_DIR/package.json"
           node -e "const p=require(process.argv[1]); if(p.solution.version!=='0.6.8.0') { console.error('Expected SPPKG version 0.6.8.0, found '+p.solution.version); process.exit(1); }" "$PROJECT_DIR/config/package-solution.json"
+          echo "Using extracted project: $PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Set up Node.js
@@ -54,7 +57,14 @@ jobs:
 
       - name: Install dependencies
         working-directory: ${{ env.PROJECT_DIR }}
-        run: npm install --no-audit --no-fund
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -s package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
 
       - name: Clean project
         working-directory: ${{ env.PROJECT_DIR }}
@@ -68,13 +78,18 @@ jobs:
         working-directory: ${{ env.PROJECT_DIR }}
         run: npx gulp package-solution --ship
 
-      - name: Verify generated package
+      - name: Verify generated SPPKG
+        shell: bash
         run: |
           set -euo pipefail
           PACKAGE="$PROJECT_DIR/sharepoint/solution/kapture-admin-portal.sppkg"
-          test -s "$PACKAGE"
-          echo "Verified SharePoint package: $PACKAGE"
+          if [ ! -s "$PACKAGE" ]; then
+            echo "::error::SPFx packaging completed without the expected SPPKG at $PACKAGE"
+            find "$PROJECT_DIR" -type f -name '*.sppkg' -print
+            exit 1
+          fi
           ls -lh "$PACKAGE"
+          sha256sum "$PACKAGE"
 
       - name: Upload verified SPPKG
         uses: actions/upload-artifact@v4
