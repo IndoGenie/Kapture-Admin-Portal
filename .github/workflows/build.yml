@@ -2,8 +2,10 @@ name: Build Kapture Admin Portal SPFx Package
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
+    paths:
+      - '**/Kapture-Admin-Portal-SPFx-Source*.zip'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
 
 permissions:
@@ -17,51 +19,30 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Locate SPFx source (ZIP or extracted project)
+      - name: Locate and extract Kapture Admin Portal source archive
         id: source
         shell: bash
         run: |
           set -euo pipefail
-          echo "Repository root: $(pwd)"
-          echo "Top-level repository contents:"
-          ls -la
-
-          mkdir -p "$GITHUB_WORKSPACE/.build-source"
-
-          MANIFEST="$(find . -type f -path '*/src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json' -not -path '*/node_modules/*' -not -path '*/.git/*' -print -quit || true)"
-
-          if [ -n "$MANIFEST" ]; then
-            echo "Found extracted SPFx source manifest: $MANIFEST"
-            PROJECT_DIR="${MANIFEST%/src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json}"
-          else
-            SOURCE_ZIP=""
-            while IFS= read -r candidate; do
-              if unzip -Z1 "$candidate" 2>/dev/null | grep -Eq '(^|/)src/webparts/kaptureAdmin/KaptureAdminWebPart\.manifest\.json$'; then
-                SOURCE_ZIP="$candidate"
-                break
-              fi
-            done < <(find . -type f -iname '*.zip' -not -path './.git/*' | sort)
-
-            if [ -z "$SOURCE_ZIP" ]; then
-              echo "::error::No extracted Kapture Admin SPFx project or ZIP archive was found in this commit."
-              echo "Upload the complete source ZIP or extracted project folder and commit it to main."
-              exit 1
-            fi
-
-            echo "Found source archive: $SOURCE_ZIP"
-            unzip -q "$SOURCE_ZIP" -d "$GITHUB_WORKSPACE/.build-source"
-            MANIFEST="$(find "$GITHUB_WORKSPACE/.build-source" -type f -path '*/src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json' -print -quit)"
-            if [ -z "$MANIFEST" ]; then
-              echo "::error::The selected ZIP is missing the expected Kapture Admin web part manifest."
-              exit 1
-            fi
-            PROJECT_DIR="${MANIFEST%/src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json}"
+          mapfile -t ZIP_FILES < <(find . -type f -iname 'Kapture-Admin-Portal-SPFx-Source*.zip' -not -path './.git/*' | sort -V)
+          if [ "${#ZIP_FILES[@]}" -eq 0 ]; then
+            echo "::error::No Kapture Admin Portal source ZIP found anywhere in the repository. Upload and commit Kapture-Admin-Portal-SPFx-Source-v0.6.7.0-SharePoint-Import-Fix.zip, then rerun this workflow."
+            find . -maxdepth 3 -type f | sort | head -200
+            exit 1
           fi
-
-          test -f "$PROJECT_DIR/package.json" || { echo "::error::package.json missing from $PROJECT_DIR"; exit 1; }
-          test -f "$PROJECT_DIR/config/package-solution.json" || { echo "::error::config/package-solution.json missing from $PROJECT_DIR"; exit 1; }
-
-          echo "Using SPFx project directory: $PROJECT_DIR"
+          SOURCE_ZIP="${ZIP_FILES[-1]}"
+          echo "Using source archive: $SOURCE_ZIP"
+          mkdir -p "$RUNNER_TEMP/kapture-source"
+          unzip -q "$SOURCE_ZIP" -d "$RUNNER_TEMP/kapture-source"
+          MANIFEST="$(find "$RUNNER_TEMP/kapture-source" -type f -path '*/src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json' -print -quit)"
+          if [ -z "$MANIFEST" ]; then
+            echo "::error::The selected archive does not contain the Kapture Admin SPFx web-part manifest."
+            exit 1
+          fi
+          PROJECT_DIR="${MANIFEST%/src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json}"
+          test -s "$PROJECT_DIR/package.json"
+          test -s "$PROJECT_DIR/config/package-solution.json"
+          node -e "const p=require(process.argv[1]); if(p.version!=='0.6.7.0') process.exit(1)" "$PROJECT_DIR/package.json"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Set up Node.js
@@ -85,23 +66,18 @@ jobs:
         working-directory: ${{ env.PROJECT_DIR }}
         run: npx gulp package-solution --ship
 
-      - name: Verify generated SPPKG
-        shell: bash
+      - name: Verify generated package
         run: |
           set -euo pipefail
           PACKAGE="$PROJECT_DIR/sharepoint/solution/kapture-admin-portal.sppkg"
-          if [ ! -s "$PACKAGE" ]; then
-            echo "::error::Expected SPPKG not generated at $PACKAGE"
-            find "$PROJECT_DIR" -type f -name '*.sppkg' -print || true
-            exit 1
-          fi
-          echo "SPFx package verified:"
+          test -s "$PACKAGE"
+          echo "Verified SharePoint package: $PACKAGE"
           ls -lh "$PACKAGE"
 
-      - name: Upload verified SharePoint package
+      - name: Upload verified SPPKG
         uses: actions/upload-artifact@v4
         with:
-          name: kapture-admin-portal-sppkg-v0.6.6.0
+          name: kapture-admin-portal-sppkg-v0.6.7.0
           path: ${{ env.PROJECT_DIR }}/sharepoint/solution/kapture-admin-portal.sppkg
           if-no-files-found: error
           retention-days: 14
