@@ -4,9 +4,9 @@ on:
   push:
     branches: [main]
     paths:
-      - '**/src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json'
+      - '**/Kapture-Admin-Portal-SPFx-Source-v0.6.8.1*.zip'
+      - '**/src/webparts/kaptureAdmin/**'
       - '**/package.json'
-      - '**/package-lock.json'
       - '**/config/package-solution.json'
       - '.github/workflows/build.yml'
   workflow_dispatch:
@@ -17,25 +17,30 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 40
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Locate extracted Kapture Admin Portal SPFx project
+      - name: Locate v0.6.8.1 source (archive or extracted project)
         id: source
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t MANIFESTS < <(find . -type f -path '*/src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json' -not -path './.git/*' | sort)
-          if [ "${#MANIFESTS[@]}" -eq 0 ]; then
-            echo "::error::Could not find src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json. Upload the extracted project folder (including package.json, config/, and src/) into this repository, then rerun the workflow."
-            echo "Repository files at root:"
-            ls -la
-            exit 1
+          mkdir -p "$RUNNER_TEMP/kapture-source"
+          mapfile -t ARCHIVES < <(find . -type f -iname 'Kapture-Admin-Portal-SPFx-Source-v0.6.8.1*.zip' -not -path './.git/*' | sort)
+          if [ "${#ARCHIVES[@]}" -gt 0 ]; then
+            SOURCE_ZIP="${ARCHIVES[-1]}"
+            echo "Using source archive: $SOURCE_ZIP"
+            unzip -q "$SOURCE_ZIP" -d "$RUNNER_TEMP/kapture-source"
+            SEARCH_ROOT="$RUNNER_TEMP/kapture-source"
+          else
+            echo "No v0.6.8.1 source archive found; checking extracted repository files."
+            SEARCH_ROOT="$GITHUB_WORKSPACE"
           fi
-          if [ "${#MANIFESTS[@]}" -gt 1 ]; then
-            echo "::error::More than one Kapture Admin SPFx project was found. Keep only the intended v0.6.8.0 project in the repository."
+          mapfile -t MANIFESTS < <(find "$SEARCH_ROOT" -type f -path '*/src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json' -not -path '*/node_modules/*' -not -path '*/.git/*' | sort)
+          if [ "${#MANIFESTS[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one Kapture Admin SPFx project; found ${#MANIFESTS[@]}. Upload the v0.6.8.1 source ZIP or keep one extracted project."
             printf '%s\n' "${MANIFESTS[@]}"
             exit 1
           fi
@@ -43,10 +48,11 @@ jobs:
           PROJECT_DIR="${MANIFEST%/src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json}"
           test -s "$PROJECT_DIR/package.json"
           test -s "$PROJECT_DIR/config/package-solution.json"
-          node -e "const p=require(process.argv[1]); if(p.version!=='0.6.8.0') { console.error('Expected source package 0.6.8.0, found '+p.version); process.exit(1); }" "$PROJECT_DIR/package.json"
-          node -e "const p=require(process.argv[1]); if(p.solution.version!=='0.6.8.0') { console.error('Expected SPPKG version 0.6.8.0, found '+p.solution.version); process.exit(1); }" "$PROJECT_DIR/config/package-solution.json"
-          echo "Using extracted project: $PROJECT_DIR"
+          node -e "const p=require(process.argv[1]); if(p.version!=='0.6.8.1') throw new Error('package.json version is '+p.version);" "$PROJECT_DIR/package.json"
+          node -e "const p=require(process.argv[1]); if(p.solution.version!=='0.6.8.1') throw new Error('SPFx solution version is '+p.solution.version);" "$PROJECT_DIR/config/package-solution.json"
+          node -e "const p=require(process.argv[1]); if(p.version!=='0.6.8.1') throw new Error('Web-part manifest version is '+p.version);" "$MANIFEST"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Using project: $PROJECT_DIR"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -55,14 +61,7 @@ jobs:
 
       - name: Install dependencies
         working-directory: ${{ env.PROJECT_DIR }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -s package-lock.json ]; then
-            npm ci --no-audit --no-fund
-          else
-            npm install --no-audit --no-fund
-          fi
+        run: npm install --no-audit --no-fund
 
       - name: Clean project
         working-directory: ${{ env.PROJECT_DIR }}
@@ -77,22 +76,19 @@ jobs:
         run: npx gulp package-solution --ship
 
       - name: Verify generated SPPKG
+        working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
           set -euo pipefail
-          PACKAGE="$PROJECT_DIR/sharepoint/solution/kapture-admin-portal.sppkg"
-          if [ ! -s "$PACKAGE" ]; then
-            echo "::error::SPFx packaging completed without the expected SPPKG at $PACKAGE"
-            find "$PROJECT_DIR" -type f -name '*.sppkg' -print
-            exit 1
-          fi
+          PACKAGE="sharepoint/solution/kapture-admin-portal.sppkg"
+          test -s "$PACKAGE"
           ls -lh "$PACKAGE"
           sha256sum "$PACKAGE"
 
       - name: Upload verified SPPKG
         uses: actions/upload-artifact@v4
         with:
-          name: kapture-admin-portal-sppkg-v0.6.8.0
+          name: kapture-admin-portal-sppkg-v0.6.8.1
           path: ${{ env.PROJECT_DIR }}/sharepoint/solution/kapture-admin-portal.sppkg
           if-no-files-found: error
           retention-days: 14
