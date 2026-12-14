@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'Kapture-Admin-Portal-SPFx-Source-v0.6.8.4.zip'
+      - 'Kapture-Admin-Portal-SPFx-Source-v0.6.8.5.zip'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
@@ -19,14 +19,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Require and extract exact v0.6.8.4 source archive
+      - name: Require and extract exact v0.6.8.5 source archive
         id: source
         shell: bash
         run: |
           set -euo pipefail
-          SOURCE_ZIP="$GITHUB_WORKSPACE/Kapture-Admin-Portal-SPFx-Source-v0.6.8.4.zip"
+          SOURCE_ZIP="$GITHUB_WORKSPACE/Kapture-Admin-Portal-SPFx-Source-v0.6.8.5.zip"
           if [[ ! -s "$SOURCE_ZIP" ]]; then
-            echo "::error::Required source archive is missing from the repository root: Kapture-Admin-Portal-SPFx-Source-v0.6.8.4.zip. Commit this exact file to the same branch before running the workflow."
+            echo "::error::Required source archive is missing from the repository root: Kapture-Admin-Portal-SPFx-Source-v0.6.8.5.zip. Commit this exact file to the same branch before running the workflow."
             echo "Checked commit: $(git rev-parse HEAD)"
             git ls-tree -r --name-only HEAD | grep -i 'Kapture-Admin-Portal-SPFx-Source' || true
             exit 1
@@ -38,7 +38,7 @@ jobs:
             [[ -s "$PROJECT_DIR/$required" ]] || { echo "::error::Archive is missing $required"; exit 1; }
           done
           node - "$PROJECT_DIR" <<'NODE'
-          const fs = require('fs'); const path = require('path'); const root = process.argv[2]; const expected = '0.6.8.4';
+          const fs = require('fs'); const path = require('path'); const root = process.argv[2]; const expected = '0.6.8.5';
           const files = [
             ['package.json', p => p.version],
             ['config/package-solution.json', p => p.solution && p.solution.version],
@@ -84,7 +84,7 @@ jobs:
       - name: Upload verified SPPKG
         uses: actions/upload-artifact@v4
         with:
-          name: kapture-admin-portal-sppkg-v0.6.8.4
+          name: kapture-admin-portal-sppkg-v0.6.8.5
           path: ${{ env.PROJECT_DIR }}/sharepoint/solution/kapture-admin-portal.sppkg
           if-no-files-found: error
           retention-days: 14
