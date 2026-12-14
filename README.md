@@ -1,6 +1,6 @@
 # Kapture Admin Portal SPFx — v0.6.6.0
 
-Current release: SharePoint manifest-based bulk import. See `RELEASE-NOTES-v0.6.6.0.md` and `BUILD-AND-TEST-v0.6.6.0.md` for the new workflow and acceptance tests. Historical release notes below are retained for traceability.
+Current release: v0.6.8.2 — SharePoint confidential metadata REST creation correction. See RELEASE-NOTES-v0.6.8.2.md and BUILD-AND-TEST-v0.6.8.2.md. See `RELEASE-NOTES-v0.6.6.0.md` and `BUILD-AND-TEST-v0.6.6.0.md` for the new workflow and acceptance tests. Historical release notes below are retained for traceability.
 
 # Kapture Admin Portal SPFx — v0.5.0.0
 
@@ -98,3 +98,7 @@ Only deploy `sharepoint/solution/kapture-admin-portal.sppkg` after the workflow 
 - The selected batch uses the destination Department, Category and confidentiality metadata in the upload form. Duplicate destination filenames are skipped without overwriting.
 - Review confidentiality carefully: copied files inherit destination folder permissions. The importer does not automatically preserve unique source item permissions.
 - See `RELEASE-NOTES-v0.6.5.0.md` for scope and validation limitations.
+
+
+## v0.6.8.3 consolidated release
+See `RELEASE-NOTES-v0.6.8.3.md` and `BUILD-AND-TEST-v0.6.8.3.md`. The build workflow requires the exact v0.6.8.3 source archive and has no legacy-source fallback.

@@ -142,30 +142,42 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
   private async ensureFolder(path: string): Promise<void> {
     const cleanPath = String(path || '').replace(/\\/g, '/').replace(/\/$/, '');
     if (!cleanPath) throw new Error('A SharePoint folder path is required.');
-    const folderUrl = this.api(`/web/GetFolderByServerRelativeUrl('${this.escapeOData(cleanPath)}')?$select=Name,ServerRelativeUrl`);
-    const check = await this.request(folderUrl, 'GET');
-    if (check.ok) return;
-    if (check.status !== 404) throw new Error(`Could not verify SharePoint folder '${cleanPath}' (${check.status}).`);
-
-    // SP.Web.Folders.Add expects a name relative to its parent folder. Passing a
-    // full server-relative URL to /web/folders/add() can return 404 even when the
-    // parent exists. Create through the parent folder's Folders collection instead.
-    const siteRoot = new URL(this.props.siteUrl).pathname.replace(/\/$/, '');
-    if (cleanPath.toLocaleLowerCase() === siteRoot.toLocaleLowerCase()) {
-      throw new Error(`The SharePoint site root '${siteRoot}' could not be resolved.`);
+    const resourceLiteral = (value: string): string => encodeURIComponent(value.replace(/'/g, "''")).replace(/%2F/gi, '/');
+    const modernFolderUrl = this.api(`/web/GetFolderByServerRelativePath(decodedUrl='${resourceLiteral(cleanPath)}')?$select=Name,ServerRelativeUrl`);
+    const legacyFolderUrl = this.api(`/web/GetFolderByServerRelativeUrl('${this.escapeOData(cleanPath)}')?$select=Name,ServerRelativeUrl`);
+    const modernCheck = await this.request(modernFolderUrl, 'GET');
+    if (modernCheck.ok) return;
+    const legacyCheck = await this.request(legacyFolderUrl, 'GET');
+    if (legacyCheck.ok) return;
+    if (modernCheck.status !== 404 && legacyCheck.status !== 404) {
+      throw new Error(`Could not resolve repository folder '${cleanPath}' (ResourcePath ${modernCheck.status}; classic ${legacyCheck.status}).`);
     }
+
+    // Create folders with the documented REST ResourcePath endpoint. AddUsingPath
+    // is a CSOM method name; the REST folder collection exposes Folders/AddUsingPath.
+    const siteRoot = new URL(this.props.siteUrl).pathname.replace(/\/$/, '');
+    if (cleanPath.toLocaleLowerCase() === siteRoot.toLocaleLowerCase()) throw new Error(`The SharePoint site root '${siteRoot}' could not be resolved.`);
     const splitAt = cleanPath.lastIndexOf('/');
     const parent = splitAt > 0 ? cleanPath.substring(0, splitAt) : '';
     const name = cleanPath.substring(splitAt + 1);
-    if (!parent || !name || (parent.length < siteRoot.length && parent.toLocaleLowerCase() !== siteRoot.toLocaleLowerCase())) {
-      throw new Error(`Cannot safely create SharePoint folder '${cleanPath}' outside the current site.`);
-    }
+    if (!parent || !name || (parent.length < siteRoot.length && parent.toLocaleLowerCase() !== siteRoot.toLocaleLowerCase())) throw new Error(`Cannot safely create SharePoint folder '${cleanPath}' outside the current site.`);
     await this.ensureFolder(parent);
-    const addUrl = this.api(`/web/GetFolderByServerRelativeUrl('${this.escapeOData(parent)}')/Folders/add('${this.escapeOData(name)}')`);
-    const add = await this.request(addUrl, 'POST', JSON.stringify({}));
-    if (!add.ok && add.status !== 409) throw new Error(`Could not create SharePoint folder '${cleanPath}' (${add.status}).`);
-    const verify = await this.request(folderUrl, 'GET');
-    if (!verify.ok) throw new Error(`SharePoint did not confirm creation of folder '${cleanPath}' (${verify.status}).`);
+    const addPathUrl = this.api(`/web/Folders/AddUsingPath(decodedurl='${resourceLiteral(cleanPath)}')`);
+    const addPath = await this.request(addPathUrl, 'POST', JSON.stringify({}));
+    if (!addPath.ok && addPath.status !== 409) {
+      const addPathDetail = (await addPath.text()).slice(0, 300);
+      const addLegacyUrl = this.api(`/web/GetFolderByServerRelativeUrl('${this.escapeOData(parent)}')/Folders/add('${this.escapeOData(name)}')`);
+      const addLegacy = await this.request(addLegacyUrl, 'POST', JSON.stringify({}));
+      if (!addLegacy.ok && addLegacy.status !== 409) {
+        const addLegacyDetail = (await addLegacy.text()).slice(0, 300);
+        throw new Error(`Could not create SharePoint folder '${cleanPath}' (AddUsingPath ${addPath.status}; parent Folders/add ${addLegacy.status}). ${addPathDetail} ${addLegacyDetail}`.trim());
+      }
+    }
+    const verify = await this.request(modernFolderUrl, 'GET');
+    if (!verify.ok) {
+      const verifyLegacy = await this.request(legacyFolderUrl, 'GET');
+      if (!verifyLegacy.ok) throw new Error(`SharePoint did not confirm folder '${cleanPath}' after creation (ResourcePath ${verify.status}; classic ${verifyLegacy.status}).`);
+    }
   }
 
   private async copySharePointFile(sourcePath: string, targetPath: string): Promise<void> {
@@ -306,29 +318,34 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
     } else if (exists.status === 404) {
       const folder = path.substring(0, path.lastIndexOf('/'));
       const fileName = path.substring(path.lastIndexOf('/') + 1);
-      // Prefer SharePoint's ResourcePath API. The legacy Files/add endpoint can
-      // return 404 for document-library folders containing spaces or when the
-      // library is addressed through a nested repository folder, even after the
-      // folder itself has been verified. Fall back to the classic endpoint for
-      // older SharePoint REST implementations.
+      // REST file creation uses AddStubUsingPath (AddUsingPath is a CSOM API).
+      // Create the stub, then write the JSON bytes using the documented $value PUT.
       const resourceLiteral = (value: string): string => encodeURIComponent(value.replace(/'/g, "''")).replace(/%2F/gi, '/');
-      const modernUrl = this.api(`/web/GetFolderByServerRelativePath(decodedUrl='${resourceLiteral(folder)}')/Files/AddUsingPath(decodedUrl='${resourceLiteral(fileName)}',overwrite=true)`);
-      const modern = await this.request(modernUrl, 'POST', content);
-      if (!modern.ok) {
-        if (modern.status === 401 || modern.status === 403) {
-          const detail = (await modern.text()).slice(0, 350);
-          throw new Error(`SharePoint denied protected metadata creation (${modern.status}). Check write access to ${folder}.${detail ? ` ${detail}` : ''}`);
+      const modernUrl = this.api(`/web/GetFolderByServerRelativePath(decodedUrl='${resourceLiteral(folder)}')/Files/AddStubUsingPath(decodedUrl='${resourceLiteral(fileName)}')`);
+      const modern = await this.request(modernUrl, 'POST');
+      if (modern.ok) {
+        const contentUrl = this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(path)}')/$value`);
+        const write = await this.request(contentUrl, 'POST', content, { 'X-HTTP-Method': 'PUT', 'IF-MATCH': '*' });
+        if (!write.ok) {
+          try { await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(path)}')`), 'POST', JSON.stringify({}), { 'X-HTTP-Method': 'DELETE', 'IF-MATCH': '*' }); } catch (_) { /* best-effort cleanup */ }
+          const detail = (await write.text()).slice(0, 300);
+          throw new Error(`SharePoint created the protected metadata stub but could not write its contents (${write.status}). ${detail}`.trim());
         }
+      } else {
+        const modernDetail = (await modern.text()).slice(0, 400);
+        // Documented classic REST file creation is the fallback when the
+        // ResourcePath stub endpoint is unavailable.
         const legacyUrl = this.api(`/web/GetFolderByServerRelativeUrl('${this.escapeOData(folder)}')/Files/add(url='${this.escapeOData(fileName)}',overwrite=true)`);
         const legacy = await this.request(legacyUrl, 'POST', content);
         if (!legacy.ok) {
-          const modernDetail = (await modern.text()).slice(0, 250);
-          const legacyDetail = (await legacy.text()).slice(0, 250);
-          throw new Error(`Could not create protected metadata. ResourcePath AddUsingPath returned ${modern.status}; classic Files/add returned ${legacy.status}. ${modernDetail} ${legacyDetail}`.trim());
+          const legacyDetail = (await legacy.text()).slice(0, 400);
+          throw new Error(`Could not create protected metadata. ResourcePath AddStubUsingPath returned ${modern.status}; classic Files/add returned ${legacy.status}. Folder: ${folder}. ${modernDetail} ${legacyDetail}`.trim());
         }
       }
-      const verify = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(path)}')?$select=Name,ServerRelativeUrl`), 'GET');
+      const verify = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(path)}')?$select=Name,ServerRelativeUrl,Length`), 'GET');
       if (!verify.ok) throw new Error(`SharePoint accepted protected metadata creation but verification returned ${verify.status}.`);
+      const verifiedFile: any = await verify.json();
+      if (Number(verifiedFile.Length || 0) !== content.size) throw new Error(`Protected metadata file length verification failed (expected ${content.size} bytes, found ${Number(verifiedFile.Length || 0)}).`);
     } else throw new Error(`Could not check protected metadata (${exists.status}).`);
     await this.applyPermissionsToItem(path, level, groups, emails);
   }
