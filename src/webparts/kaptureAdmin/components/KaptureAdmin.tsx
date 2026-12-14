@@ -32,7 +32,6 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
     this.state = { activeView: 'workspace', accessLevel: 'Company-wide', accessGroups: [], accessEmails: '', accessEmailQuery: '', accessEmailSuggestions: [], accessEmailSearchLoading: false, accessEmailSearchError: '', selectedAccessPeople: [], accessSaving: false, isSuperAdmin: false, allowedDepartments: [], canUpload: false, configLoading: true, configSaving: false, config: { ...DEFAULT_CONFIG }, configMessage: '', feedbackLoading: false, feedbackError: '', feedbackItems: [], feedbackSearch: '', feedbackDepartment: '', feedbackVote: '', articlePage: 1, recentPage: 1, customTagInput: '', customTagOptions: [], synonymsText: Object.keys(DEFAULT_CONFIG.synonyms || {}).map(k => `${k} = ${(DEFAULT_CONFIG.synonyms || {})[k].join(', ')}`).join('\n'), files: [], loading: true, uploading: false, editingFile: undefined, editTitle: '', editDepartment: '', editSubDepartment: '', editCategory: '', editDescription: '', editTags: '', editMustRead: false, metadataSaving: false, message: '', error: '', selectedFiles: [], failedFiles: [], uploadProgress: '', page: 1, pageSize: 8, previewUrl: '', previewLoading: false, previewError: '', readerPages: [], readerHtml: '', department: '', subDepartment: '', category: '', description: '', tags: [], search: '', filterDepartment: '', filterCategory: '', manifest: {}, uploadDisplayTitle: '', uploadMustRead: false, uploadConfidentiality: 'Company-wide', sharePointImportOpen: false, sourceLibraries: [], sourceLibraryRoot: '', sourceCurrentPath: '', sourceFolders: [], sourceFiles: [], sourceLoading: false, sourceSelectedFiles: [], sourceImporting: false, sourceImportProgress: '' };
   }
   private accessPeopleSearchTimer: number | undefined;
-  private secureMetadataFolderExists: boolean | undefined;
   public componentDidMount(): void { this.initialize(); }
   public componentWillUnmount(): void { if (this.accessPeopleSearchTimer !== undefined) window.clearTimeout(this.accessPeopleSearchTimer); }
   private async initialize(): Promise<void> { await this.loadAdminSettings(); await this.loadFiles(); }
@@ -249,40 +248,16 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
     const create = await this.request(createUrl, 'POST', new Blob([content], { type: 'application/json' }));
     if (!create.ok) throw new Error(`SharePoint could not create _KaptureIndex.json (${create.status}).`);
   }
-  // Confidential metadata is stored in permission-trimmed sidecar files inside a
-  // Super-Admin-only folder. The shared _KaptureIndex.json never contains restricted records.
+  // Confidential metadata is stored in individually permission-trimmed sidecar files.
+  // The containing folder intentionally inherits repository permissions: SharePoint
+  // tenants can return 404 when breakroleinheritance is invoked on a folder's
+  // ListItemAllFields endpoint. Each JSON sidecar receives its own unique ACL below.
   private async secureMetadataFolder(): Promise<string> {
     const root = this.props.repositoryFolder.replace(/\/$/, '');
     const folder = `${root}/_KaptureSecureMetadata`;
     await this.ensureFolder(folder);
-    const folderItem = this.api(`/web/GetFolderByServerRelativeUrl('${this.escapeOData(folder)}')/ListItemAllFields`);
-    const itemResponse = await this.request(`${folderItem}?$select=HasUniqueRoleAssignments`, 'GET');
-    if (!itemResponse.ok) throw new Error(`Could not inspect secure metadata folder permissions (${itemResponse.status}).`);
-    const folderItemData: any = await itemResponse.json();
-    if (!folderItemData.HasUniqueRoleAssignments) {
-      const broken = await this.request(`${folderItem}/breakroleinheritance(copyRoleAssignments=false,clearSubscopes=true)`, 'POST', JSON.stringify({}));
-      if (!broken.ok) throw new Error(`Could not secure the metadata folder (${broken.status}). No confidential metadata was written.`);
-    }
     const admins = await this.request(this.api(`/web/sitegroups/getbyname('Kapture Super Admins')?$select=Id`), 'GET');
-    if (!admins.ok) throw new Error('The Kapture Super Admins SharePoint group was not found. Create it before using document confidentiality.');
-    const group: any = await admins.json();
-    const assignmentsResponse = await this.request(`${folderItem}/roleassignments?$select=PrincipalId`, 'GET');
-    if (!assignmentsResponse.ok) throw new Error(`Could not verify secure metadata administrators (${assignmentsResponse.status}).`);
-    const assignments: any = await assignmentsResponse.json();
-    const currentResponse = await this.request(this.api('/web/currentuser?$select=Id'), 'GET');
-    if (!currentResponse.ok) throw new Error('Could not identify the current administrator while securing the metadata folder.');
-    const current: any = await currentResponse.json();
-    for (const assignment of (assignments.value || [])) {
-      const principalId = Number(assignment.PrincipalId);
-      if (principalId === Number(group.Id) || principalId === Number(current.Id)) continue;
-      const removed = await this.request(`${folderItem}/roleassignments/getbyprincipalid(${principalId})`, 'POST', JSON.stringify({}), { 'X-HTTP-Method': 'DELETE', 'IF-MATCH': '*' });
-      if (!removed.ok && removed.status !== 404) throw new Error(`Could not remove an unexpected permission from the secure metadata folder (${removed.status}).`);
-    }
-    if (!(assignments.value || []).some((x: any) => Number(x.PrincipalId) === Number(group.Id))) {
-      const grant = await this.request(`${folderItem}/roleassignments/addroleassignment(principalid=${group.Id},roledefid=1073741829)`, 'POST', JSON.stringify({}));
-      if (!grant.ok) throw new Error(`Could not grant Kapture Super Admins control of the secure metadata folder (${grant.status}).`);
-    }
-    this.secureMetadataFolderExists = true;
+    if (!admins.ok) throw new Error(`The Kapture Super Admins SharePoint group could not be verified (${admins.status}). Create or restore this group before importing confidential documents.`);
     return folder;
   }
   private async secureMetadataPath(filePath: string, createFolder: boolean = false): Promise<string> {
@@ -294,14 +269,6 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
     return `${folder}/${hash}.json`;
   }
   private async readSecureMetadata(filePath: string): Promise<{ path: string; record: any } | undefined> {
-    if (this.secureMetadataFolderExists === false) return undefined;
-    if (this.secureMetadataFolderExists === undefined) {
-      const folder = `${this.props.repositoryFolder.replace(/\/$/, '')}/_KaptureSecureMetadata`;
-      const folderCheck = await this.request(this.api(`/web/GetFolderByServerRelativeUrl('${this.escapeOData(folder)}')?$select=Name`), 'GET');
-      this.secureMetadataFolderExists = folderCheck.ok;
-      if (folderCheck.status === 404) return undefined;
-      if (!folderCheck.ok) throw new Error(`Could not check protected metadata folder (${folderCheck.status}).`);
-    }
     const path = await this.secureMetadataPath(filePath, false);
     const response = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(path)}')/$value`), 'GET');
     if (response.status === 404) return undefined;
@@ -311,7 +278,8 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
     return { path, record: value && typeof value === 'object' ? value : {} };
   }
   private async writeSecureMetadata(filePath: string, record: any, level: 'Company-wide' | 'Restricted' | 'Leadership Only', groups: string[], emails: string[]): Promise<void> {
-    const path = await this.secureMetadataPath(filePath, true);
+    await this.secureMetadataFolder();
+    const path = await this.secureMetadataPath(filePath, false);
     const exists = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(path)}')?$select=Name`), 'GET');
     const content = new Blob([JSON.stringify(record)], { type: 'application/json' });
     if (exists.ok) {
@@ -784,9 +752,9 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
     try {
       this.setState({ sourceImporting: true, sourceImportProgress: `Validated ${plan.length} files. Preparing destination folders…`, error: '', message: '' });
       const root = this.props.repositoryFolder.replace(/\/$/, ''); await this.ensureFolder(root);
-      // Provision and permission-check the protected sidecar folder before copying
-      // any confidential source file. This prevents a batch from leaving files in
-      // the repository when metadata security cannot be established.
+      // Ensure the sidecar folder and Super Admin group exist before copying.
+      // Confidentiality is enforced on each sidecar file and each document, not
+      // by breaking inheritance on the folder (which is unsupported in some tenants).
       if (plan.some(item => item.meta.confidentialityLevel !== 'Company-wide')) await this.secureMetadataFolder();
       const pending: { [url: string]: any } = {}; let imported = 0; let skipped = 0; const failures: string[] = []; const securityWarnings: string[] = [];
       for (let i = 0; i < plan.length; i++) {
