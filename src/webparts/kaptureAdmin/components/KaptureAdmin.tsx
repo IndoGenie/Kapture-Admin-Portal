@@ -141,10 +141,73 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
     return `${origin}${serverRelativeUrl.startsWith('/') ? serverRelativeUrl : `/${serverRelativeUrl}`}`;
   }
   private async ensureFolder(path: string): Promise<void> {
-    const check = await this.request(this.api(`/web/GetFolderByServerRelativeUrl('${this.escapeOData(path)}')`), 'GET');
+    const cleanPath = String(path || '').replace(/\\/g, '/').replace(/\/$/, '');
+    if (!cleanPath) throw new Error('A SharePoint folder path is required.');
+    const folderUrl = this.api(`/web/GetFolderByServerRelativeUrl('${this.escapeOData(cleanPath)}')?$select=Name,ServerRelativeUrl`);
+    const check = await this.request(folderUrl, 'GET');
     if (check.ok) return;
-    const add = await this.request(this.api(`/web/folders/add('${this.escapeOData(path)}')`), 'POST', JSON.stringify({}));
-    if (!add.ok) throw new Error(`Could not create repository folder '${path}'. Check SharePoint permissions. (${add.status})`);
+    if (check.status !== 404) throw new Error(`Could not verify SharePoint folder '${cleanPath}' (${check.status}).`);
+
+    // SP.Web.Folders.Add expects a name relative to its parent folder. Passing a
+    // full server-relative URL to /web/folders/add() can return 404 even when the
+    // parent exists. Create through the parent folder's Folders collection instead.
+    const siteRoot = new URL(this.props.siteUrl).pathname.replace(/\/$/, '');
+    if (cleanPath.toLocaleLowerCase() === siteRoot.toLocaleLowerCase()) {
+      throw new Error(`The SharePoint site root '${siteRoot}' could not be resolved.`);
+    }
+    const splitAt = cleanPath.lastIndexOf('/');
+    const parent = splitAt > 0 ? cleanPath.substring(0, splitAt) : '';
+    const name = cleanPath.substring(splitAt + 1);
+    if (!parent || !name || (parent.length < siteRoot.length && parent.toLocaleLowerCase() !== siteRoot.toLocaleLowerCase())) {
+      throw new Error(`Cannot safely create SharePoint folder '${cleanPath}' outside the current site.`);
+    }
+    await this.ensureFolder(parent);
+    const addUrl = this.api(`/web/GetFolderByServerRelativeUrl('${this.escapeOData(parent)}')/Folders/add('${this.escapeOData(name)}')`);
+    const add = await this.request(addUrl, 'POST', JSON.stringify({}));
+    if (!add.ok && add.status !== 409) throw new Error(`Could not create SharePoint folder '${cleanPath}' (${add.status}).`);
+    const verify = await this.request(folderUrl, 'GET');
+    if (!verify.ok) throw new Error(`SharePoint did not confirm creation of folder '${cleanPath}' (${verify.status}).`);
+  }
+
+  private async copySharePointFile(sourcePath: string, targetPath: string): Promise<void> {
+    const sourceUrl = this.sharePointFileUrl(sourcePath);
+    const targetUrl = this.sharePointFileUrl(targetPath);
+    // MoveCopyUtil uses decoded absolute URLs and safely handles spaces, ampersands,
+    // apostrophes and other characters in real-world SharePoint filenames.
+    const modernUrl = this.api('/SP.MoveCopyUtil.CopyFileByPath(overwrite=@a1)?@a1=false');
+    const modern = await this.request(modernUrl, 'POST', JSON.stringify({
+      srcPath: { DecodedUrl: sourceUrl },
+      destPath: { DecodedUrl: targetUrl },
+      options: { KeepBoth: false, ResetAuthorAndCreatedOnCopy: false, ShouldBypassSharedLocks: true }
+    }));
+    if (modern.ok) {
+      const verify = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(targetPath)}')?$select=Name,Length,ServerRelativeUrl`), 'GET');
+      if (verify.ok) return;
+      throw new Error(`SharePoint accepted the copy request but the destination file could not be verified (${verify.status}).`);
+    }
+
+    // ResourcePath fallback handles file/folder names containing characters that
+    // the legacy *ByServerRelativeUrl endpoints cannot address reliably.
+    const resourceLiteral = (value: string): string => encodeURIComponent(value.replace(/'/g, "''")).replace(/%2F/gi, '/');
+    const pathCopyUrl = this.api(`/web/GetFileByServerRelativePath(decodedUrl='${resourceLiteral(sourcePath)}')/CopyToUsingPath(DecodedUrl='${resourceLiteral(targetPath)}',bOverWrite=false)`);
+    const pathCopy = await this.request(pathCopyUrl, 'POST');
+    if (pathCopy.ok) {
+      const verify = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(targetPath)}')?$select=Name,Length,ServerRelativeUrl`), 'GET');
+      if (verify.ok) return;
+      throw new Error(`SharePoint accepted the ResourcePath copy but destination verification returned ${verify.status}.`);
+    }
+
+    // Final compatibility fallback for older SharePoint REST implementations.
+    const fallbackUrl = this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(sourcePath)}')/copyTo(strnewurl='${this.escapeOData(targetPath)}',boverwrite=false)`);
+    const fallback = await this.request(fallbackUrl, 'POST');
+    if (fallback.ok) {
+      const verify = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(targetPath)}')?$select=Name,Length,ServerRelativeUrl`), 'GET');
+      if (verify.ok) return;
+      throw new Error(`SharePoint accepted the legacy copy but destination verification returned ${verify.status}.`);
+    }
+    let detail = '';
+    try { detail = (await pathCopy.text()).slice(0, 500); } catch (_) { /* response body unavailable */ }
+    throw new Error(`SharePoint copy failed (MoveCopyUtil ${modern.status}; ResourcePath ${pathCopy.status}; CopyTo ${fallback.status})${detail ? `: ${detail}` : '.'}`);
   }
   private async ensureDestination(): Promise<string> {
     const root = this.props.repositoryFolder.replace(/\/$/, '');
@@ -191,11 +254,7 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
   private async secureMetadataFolder(): Promise<string> {
     const root = this.props.repositoryFolder.replace(/\/$/, '');
     const folder = `${root}/_KaptureSecureMetadata`;
-    const check = await this.request(this.api(`/web/GetFolderByServerRelativeUrl('${this.escapeOData(folder)}')?$select=Name`), 'GET');
-    if (check.status === 404) {
-      const created = await this.request(this.api(`/web/folders/add('${this.escapeOData(folder)}')`), 'POST', JSON.stringify({}));
-      if (!created.ok) throw new Error(`Could not create the secure metadata folder (${created.status}).`);
-    } else if (!check.ok) throw new Error(`Could not verify the secure metadata folder (${check.status}).`);
+    await this.ensureFolder(folder);
     const folderItem = this.api(`/web/GetFolderByServerRelativeUrl('${this.escapeOData(folder)}')/ListItemAllFields`);
     const itemResponse = await this.request(`${folderItem}?$select=HasUniqueRoleAssignments`, 'GET');
     if (!itemResponse.ok) throw new Error(`Could not inspect secure metadata folder permissions (${itemResponse.status}).`);
@@ -656,7 +715,11 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
     if (!files.length) { this.setState({ error: 'Select one or more SharePoint documents to import.' }); return; }
     if (!this.state.canUpload) { this.setState({ error: 'Your account is not assigned as a Kapture Super Admin or Department Admin.' }); return; }
 
-    const normalisePath = (value: string): string => String(value || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLocaleLowerCase();
+    const normalisePath = (value: string): string => {
+      let decoded = String(value || '').replace(/\\/g, '/');
+      try { decoded = decodeURIComponent(decoded); } catch (_) { /* SharePoint may already return a decoded path. */ }
+      return decoded.normalize('NFC').replace(/^\/+|\/+$/g, '').toLocaleLowerCase();
+    };
     const getMeta = (source: ISharePointEntry): any => {
       if (!hasManifest) return {
         department: this.state.department, subDepartment: this.state.subDepartment, category: this.state.category,
@@ -665,18 +728,25 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
         authorizedEmails: this.state.selectedAccessPeople.map(p => p.email)
       };
       const fullPath = normalisePath(source.ServerRelativeUrl);
-      const name = String(source.Name || '').toLocaleLowerCase();
+      const name = normalisePath(source.Name || '');
       const exact = this.state.manifest[`${fullPath}|||${name}`];
       if (exact) return exact;
       // SourcePath may be a folder path or full file path (site-relative or server-relative).
       // Prefer a path-specific mapping over a filename-only fallback.
       const suffixMatches = manifestKeys.filter(k => {
         const item = this.state.manifest[k]; const sp = normalisePath(item.sourcePath || '');
-        return sp && (fullPath.endsWith('/' + sp + '/' + name) || fullPath.endsWith('/' + sp));
+        // SourcePath may be an absolute server-relative file path, a folder path,
+        // or a library-relative suffix. Compare absolute paths directly before
+        // applying suffix matching; prepending '/' to an already-rooted path made
+        // exact absolute manifest paths impossible to match.
+        return sp && (fullPath === sp || fullPath.endsWith('/' + sp + '/' + name) || fullPath.endsWith('/' + sp));
       });
       if (suffixMatches.length === 1) return this.state.manifest[suffixMatches[0]];
       if (suffixMatches.length > 1) return undefined;
-      const candidates = manifestKeys.filter(k => k.indexOf('|||') < 0 && k === name);
+      // If the filename occurs only once in the manifest, its row is unambiguous
+      // even if SharePoint returned a differently encoded URL. Do not restrict this
+      // fallback to filename-only keys: a single SourcePath row is still unique.
+      const candidates = manifestKeys.filter(k => k === name || k.endsWith('|||' + name));
       return candidates.length === 1 ? this.state.manifest[candidates[0]] : undefined;
     };
 
@@ -714,6 +784,10 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
     try {
       this.setState({ sourceImporting: true, sourceImportProgress: `Validated ${plan.length} files. Preparing destination folders…`, error: '', message: '' });
       const root = this.props.repositoryFolder.replace(/\/$/, ''); await this.ensureFolder(root);
+      // Provision and permission-check the protected sidecar folder before copying
+      // any confidential source file. This prevents a batch from leaving files in
+      // the repository when metadata security cannot be established.
+      if (plan.some(item => item.meta.confidentialityLevel !== 'Company-wide')) await this.secureMetadataFolder();
       const pending: { [url: string]: any } = {}; let imported = 0; let skipped = 0; const failures: string[] = []; const securityWarnings: string[] = [];
       for (let i = 0; i < plan.length; i++) {
         const item = plan[i]; const source = item.source; const meta = item.meta; const target = item.target;
@@ -727,9 +801,7 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
           const exists = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(target)}')?$select=Name`), 'GET');
           if (exists.ok) { skipped++; continue; }
           if (exists.status !== 404) throw new Error(`Could not check destination (${exists.status}).`);
-          const copyUrl = this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(source.ServerRelativeUrl)}')/copyTo(strnewurl='${this.escapeOData(target)}',boverwrite=false)`);
-          const copied = await this.request(copyUrl, 'POST', JSON.stringify({}));
-          if (!copied.ok) throw new Error(`SharePoint copy failed (${copied.status}).`);
+          await this.copySharePointFile(source.ServerRelativeUrl, target);
           copiedTarget = true;
           const level = meta.confidentialityLevel as 'Company-wide' | 'Restricted' | 'Leadership Only';
           const groups: string[] = level === 'Leadership Only' ? ['Kapture Leadership'] : [];
@@ -795,12 +867,15 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
       const manifest: any = {};
       rows.slice(1).forEach(r => {
         const value = (name: string): string => col(name) >= 0 ? String(r[col(name)] || '').trim() : '';
-        const name = value('filename'); if (!name) return;
+        let name = value('filename'); if (!name) return;
+        try { name = decodeURIComponent(name); } catch (_) { /* Excel may already contain the decoded filename. */ }
+        name = name.normalize('NFC');
         const confidentialValue = value('confidential').toLowerCase();
         const confidentialityLevel = value('confidentialitylevel') || ( /^(yes|true|1)$/i.test(confidentialValue) ? 'Restricted' : 'Company-wide' );
         if (!['Company-wide','Restricted','Leadership Only'].includes(confidentialityLevel)) throw new Error(`Invalid ConfidentialityLevel for ${name}.`);
         if (confidentialValue && !/^(yes|no|true|false|1|0)$/i.test(confidentialValue)) throw new Error(`Confidential must be Yes or No for ${name}.`);
-        const sourcePath = value('sourcepath').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+        let sourcePath = value('sourcepath').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+        try { sourcePath = decodeURIComponent(sourcePath); } catch (_) { /* Excel may already contain the decoded path. */ }
         const key = sourcePath ? `${sourcePath.toLocaleLowerCase()}|||${name.toLocaleLowerCase()}` : name.toLocaleLowerCase();
         if (manifest[key]) throw new Error(`Duplicate manifest mapping for ${name}${sourcePath ? ` at ${sourcePath}` : ''}.`);
         manifest[key] = {
