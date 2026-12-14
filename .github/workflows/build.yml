@@ -4,10 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - '**/Kapture-Admin-Portal-SPFx-Source-v0.6.8.2*.zip'
-      - '**/src/webparts/kaptureAdmin/**'
-      - '**/package.json'
-      - '**/config/package-solution.json'
+      - 'Kapture-Admin-Portal-SPFx-Source-v0.6.8.3.zip'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
@@ -22,45 +19,41 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Locate and extract v0.6.8.2 source
+      - name: Require and extract exact v0.6.8.3 source archive
         id: source
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/kapture-source"
-          mapfile -t ARCHIVES < <(find . -type f -iname 'Kapture-Admin-Portal-SPFx-Source-v0.6.8.2*.zip' -not -path './.git/*' | sort)
-          if [ "${#ARCHIVES[@]}" -gt 0 ]; then
-            SOURCE_ZIP="${ARCHIVES[-1]}"
-            echo "Using source archive: $SOURCE_ZIP"
-            unzip -q "$SOURCE_ZIP" -d "$RUNNER_TEMP/kapture-source"
-            SEARCH_ROOT="$RUNNER_TEMP/kapture-source"
-          else
-            echo "No v0.6.8.2 archive found; checking extracted source in repository."
-            SEARCH_ROOT="$GITHUB_WORKSPACE"
-          fi
-          mapfile -t MANIFESTS < <(find "$SEARCH_ROOT" -type f -path '*/src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json' -not -path '*/node_modules/*' -not -path '*/.git/*' | sort)
-          if [ "${#MANIFESTS[@]}" -ne 1 ]; then
-            echo "::error::Expected exactly one Kapture Admin SPFx project; found ${#MANIFESTS[@]}. Upload the complete v0.6.8.2 source ZIP or keep one extracted project."
-            printf '%s\n' "${MANIFESTS[@]}"
+          SOURCE_ZIP="$GITHUB_WORKSPACE/Kapture-Admin-Portal-SPFx-Source-v0.6.8.3.zip"
+          if [[ ! -s "$SOURCE_ZIP" ]]; then
+            echo "::error::Required source archive is missing from the repository root: Kapture-Admin-Portal-SPFx-Source-v0.6.8.3.zip. Commit this exact file to the same branch before running the workflow."
+            echo "Checked commit: $(git rev-parse HEAD)"
+            git ls-tree -r --name-only HEAD | grep -i 'Kapture-Admin-Portal-SPFx-Source' || true
             exit 1
           fi
-          MANIFEST="${MANIFESTS[0]}"
-          PROJECT_DIR="${MANIFEST%/src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json}"
-          test -s "$PROJECT_DIR/package.json"
-          test -s "$PROJECT_DIR/config/package-solution.json"
-          node -e "const p=require(process.argv[1]); if(p.version!=='0.6.8.2') throw new Error('package.json version is '+p.version);" "$PROJECT_DIR/package.json"
-          node -e "const p=require(process.argv[1]); if(p.solution.version!=='0.6.8.2') throw new Error('SPFx solution version is '+p.solution.version);" "$PROJECT_DIR/config/package-solution.json"
-          node -e "const p=require(process.argv[1]); if(p.version!=='0.6.8.2') throw new Error('Web-part manifest version is '+p.version);" "$MANIFEST"
+          mkdir -p "$RUNNER_TEMP/kapture-source"
+          unzip -q "$SOURCE_ZIP" -d "$RUNNER_TEMP/kapture-source"
+          PROJECT_DIR="$RUNNER_TEMP/kapture-source/kapture_admin_fix"
+          for required in package.json config/package-solution.json src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json; do
+            [[ -s "$PROJECT_DIR/$required" ]] || { echo "::error::Archive is missing $required"; exit 1; }
+          done
+          node - "$PROJECT_DIR" <<'NODE'
+          const fs = require('fs'); const path = require('path'); const root = process.argv[2]; const expected = '0.6.8.3';
+          const files = [
+            ['package.json', p => p.version],
+            ['config/package-solution.json', p => p.solution && p.solution.version],
+            ['src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json', p => p.version]
+          ];
+          for (const [file, get] of files) { const parsed = JSON.parse(fs.readFileSync(path.join(root,file),'utf8')); const actual = get(parsed); if (actual !== expected) throw new Error(`${file} version is ${actual}; expected ${expected}`); console.log(`${file}: ${actual}`); }
+          NODE
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Using project: $PROJECT_DIR"
+          echo "Using exact source project: $PROJECT_DIR"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '18.19.0'
 
-      # Deliberately no npm cache: the source archive does not contain a lockfile,
-      # and cache-dependency-path caused the previous workflow to fail before install.
       - name: Install dependencies
         working-directory: ${{ env.PROJECT_DIR }}
         run: npm install --no-audit --no-fund
@@ -91,7 +84,7 @@ jobs:
       - name: Upload verified SPPKG
         uses: actions/upload-artifact@v4
         with:
-          name: kapture-admin-portal-sppkg-v0.6.8.2
+          name: kapture-admin-portal-sppkg-v0.6.8.3
           path: ${{ env.PROJECT_DIR }}/sharepoint/solution/kapture-admin-portal.sppkg
           if-no-files-found: error
           retention-days: 14
