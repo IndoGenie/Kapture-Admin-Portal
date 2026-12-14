@@ -277,6 +277,24 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
     const value = JSON.parse(await response.text());
     return { path, record: value && typeof value === 'object' ? value : {} };
   }
+  private async preflightSecureMetadata(): Promise<void> {
+    const root = this.props.repositoryFolder.replace(/\/$/, '');
+    const probeDocumentPath = `${root}/_KaptureSecureMetadataPreflight-${Date.now()}.json`;
+    const probeRecord = { preflight: true, created: new Date().toISOString(), purpose: 'Verify protected metadata creation and item-level permissions before bulk import.' };
+    let sidecarPath = '';
+    try {
+      await this.writeSecureMetadata(probeDocumentPath, probeRecord, 'Restricted', [], []);
+      sidecarPath = await this.secureMetadataPath(probeDocumentPath, false);
+      const removed = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(sidecarPath)}')`), 'POST', JSON.stringify({}), { 'X-HTTP-Method': 'DELETE', 'IF-MATCH': '*' });
+      if (!removed.ok && removed.status !== 404) throw new Error(`Preflight metadata was secured but could not be removed (${removed.status}).`);
+    } catch (error) {
+      if (sidecarPath) {
+        try { await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(sidecarPath)}')`), 'POST', JSON.stringify({}), { 'X-HTTP-Method': 'DELETE', 'IF-MATCH': '*' }); } catch (_) { /* best-effort cleanup */ }
+      }
+      throw new Error(`Confidential-import preflight failed. No source documents have been copied. ${error instanceof Error ? error.message : 'SharePoint could not create or secure the protected metadata test file.'}`);
+    }
+  }
+
   private async writeSecureMetadata(filePath: string, record: any, level: 'Company-wide' | 'Restricted' | 'Leadership Only', groups: string[], emails: string[]): Promise<void> {
     await this.secureMetadataFolder();
     const path = await this.secureMetadataPath(filePath, false);
@@ -287,8 +305,30 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
       if (!updated.ok) throw new Error(`Could not update protected metadata (${updated.status}).`);
     } else if (exists.status === 404) {
       const folder = path.substring(0, path.lastIndexOf('/'));
-      const created = await this.request(this.api(`/web/GetFolderByServerRelativeUrl('${this.escapeOData(folder)}')/Files/add(url='${path.substring(path.lastIndexOf('/') + 1)}',overwrite=false)`), 'POST', content);
-      if (!created.ok) throw new Error(`Could not create protected metadata (${created.status}).`);
+      const fileName = path.substring(path.lastIndexOf('/') + 1);
+      // Prefer SharePoint's ResourcePath API. The legacy Files/add endpoint can
+      // return 404 for document-library folders containing spaces or when the
+      // library is addressed through a nested repository folder, even after the
+      // folder itself has been verified. Fall back to the classic endpoint for
+      // older SharePoint REST implementations.
+      const resourceLiteral = (value: string): string => encodeURIComponent(value.replace(/'/g, "''")).replace(/%2F/gi, '/');
+      const modernUrl = this.api(`/web/GetFolderByServerRelativePath(decodedUrl='${resourceLiteral(folder)}')/Files/AddUsingPath(decodedUrl='${resourceLiteral(fileName)}',overwrite=true)`);
+      const modern = await this.request(modernUrl, 'POST', content);
+      if (!modern.ok) {
+        if (modern.status === 401 || modern.status === 403) {
+          const detail = (await modern.text()).slice(0, 350);
+          throw new Error(`SharePoint denied protected metadata creation (${modern.status}). Check write access to ${folder}.${detail ? ` ${detail}` : ''}`);
+        }
+        const legacyUrl = this.api(`/web/GetFolderByServerRelativeUrl('${this.escapeOData(folder)}')/Files/add(url='${this.escapeOData(fileName)}',overwrite=true)`);
+        const legacy = await this.request(legacyUrl, 'POST', content);
+        if (!legacy.ok) {
+          const modernDetail = (await modern.text()).slice(0, 250);
+          const legacyDetail = (await legacy.text()).slice(0, 250);
+          throw new Error(`Could not create protected metadata. ResourcePath AddUsingPath returned ${modern.status}; classic Files/add returned ${legacy.status}. ${modernDetail} ${legacyDetail}`.trim());
+        }
+      }
+      const verify = await this.request(this.api(`/web/GetFileByServerRelativeUrl('${this.escapeOData(path)}')?$select=Name,ServerRelativeUrl`), 'GET');
+      if (!verify.ok) throw new Error(`SharePoint accepted protected metadata creation but verification returned ${verify.status}.`);
     } else throw new Error(`Could not check protected metadata (${exists.status}).`);
     await this.applyPermissionsToItem(path, level, groups, emails);
   }
@@ -755,7 +795,13 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
       // Ensure the sidecar folder and Super Admin group exist before copying.
       // Confidentiality is enforced on each sidecar file and each document, not
       // by breaking inheritance on the folder (which is unsupported in some tenants).
-      if (plan.some(item => item.meta.confidentialityLevel !== 'Company-wide')) await this.secureMetadataFolder();
+      if (plan.some(item => item.meta.confidentialityLevel !== 'Company-wide')) {
+        await this.secureMetadataFolder();
+        // Prove the protected sidecar can be created and secured before copying
+        // any source documents. This prevents a repeat of a 62-file batch where
+        // every copy is later rolled back because metadata creation returns 404.
+        await this.preflightSecureMetadata();
+      }
       const pending: { [url: string]: any } = {}; let imported = 0; let skipped = 0; const failures: string[] = []; const securityWarnings: string[] = [];
       for (let i = 0; i < plan.length; i++) {
         const item = plan[i]; const source = item.source; const meta = item.meta; const target = item.target;
@@ -1046,6 +1092,7 @@ export default class KaptureAdmin extends React.Component<IKaptureAdminProps, IS
       </>}
       {this.state.sharePointImportOpen && <div className={styles.metadataModal} role="dialog" aria-modal="true" aria-label="Import documents from SharePoint"><section className={`${styles.metadataDialog} ${styles.sharePointImportDialog}`}><div className={styles.sharePointImportHeader}><div><span className={styles.kicker}>DIRECT SHAREPOINT IMPORT</span><h2 style={{margin:'6px 0'}}>Browse SharePoint documents</h2><p style={{margin:0,color:'#64748b'}}>Select existing files or import an entire folder. Files are copied server-to-server; nothing is downloaded to your computer.</p></div><button className={styles.refresh} disabled={this.state.sourceImporting} onClick={()=>this.setState({sharePointImportOpen:false})}>Close ✕</button></div>{this.state.error && <div className={styles.error} style={{marginTop:12}}>{this.state.error}</div>}<div className={styles.secureNote} style={{marginTop:12}}><span>▣</span> Copied files initially inherit destination-folder permissions; source item-level permissions are not copied. The Excel manifest applies confidentiality per document. Restricted rows require authorised employee emails, and the importer validates the whole batch before copying.</div>
         <div className={styles.analyticsCard} style={{marginTop:14,display:'grid',gap:8}}><strong>1. Upload Excel metadata manifest (recommended for bulk imports)</strong><div style={{display:'flex',gap:10,flexWrap:'wrap',alignItems:'center'}}><label className={styles.refresh} style={{cursor:'pointer'}}>Choose Excel / CSV manifest<input type="file" accept=".xlsx,.xls,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={this.onManifestChange} style={{display:'none'}} /></label><button type="button" className={styles.refresh} onClick={this.downloadManifestTemplate}>Download Excel template</button><span style={{color:'#64748b',fontSize:12}}>{Object.keys(this.state.manifest).length ? `${Object.keys(this.state.manifest).length} metadata row(s) loaded` : 'Without a manifest, the common metadata settings below will be used.'}</span></div><small style={{color:'#64748b'}}>Required columns: FileName, Department, Category. Optional: SourcePath, DisplayTitle, SubDepartment, Description, Tags, MustRead, ConfidentialityLevel, AuthorizedEmails. Use SourcePath to distinguish same-named files in different folders.</small></div>
+        {!Object.keys(this.state.manifest).length && this.state.uploadConfidentiality !== 'Company-wide' && <div className={styles.error} style={{marginTop:10}}><strong>Batch-wide confidentiality warning:</strong> No Excel manifest is loaded. Every selected file will receive the same {this.state.uploadConfidentiality} setting and the same authorised audience. For mixed Mechanical content, load the Excel manifest so only Work Order Forms are Restricted and ordinary training/reference documents remain Company-wide.</div>}
         <div className={styles.sourceBrowserToolbar}><label className={styles.field}>Document library<select value={this.state.sourceLibraryRoot} disabled={this.state.sourceImporting} onChange={e=>{this.setState({sourceLibraryRoot:e.target.value,sourceSelectedFiles:[]});this.browseSourceFolder(e.target.value);}}>{this.state.sourceLibraries.map(lib=><option key={lib.ServerRelativeUrl} value={lib.ServerRelativeUrl}>{lib.Title}</option>)}</select></label><div className={styles.sourcePath}><small>Current folder</small><strong>{this.state.sourceCurrentPath || 'Loading…'}</strong></div></div>
         <div className={styles.sourceBrowserActions}><button type="button" className={styles.refresh} disabled={this.state.sourceLoading || this.state.sourceImporting || !this.state.sourceCurrentPath || this.state.sourceCurrentPath===this.state.sourceLibraryRoot} onClick={()=>{const parent=this.state.sourceCurrentPath.substring(0,this.state.sourceCurrentPath.lastIndexOf('/'));this.browseSourceFolder(parent.length>=this.state.sourceLibraryRoot.length?parent:this.state.sourceLibraryRoot);}}>← Parent folder</button><button type="button" className={styles.refresh} disabled={this.state.sourceLoading || this.state.sourceImporting || !this.state.sourceCurrentPath} onClick={this.selectAllSourceFolderFiles}>Select all files in this folder + subfolders</button></div>
         <div className={styles.sourceBrowserList}>{this.state.sourceLoading ? <div className={styles.empty}>Loading SharePoint contents…</div> : <>{this.state.sourceFolders.map(folder=><button type="button" className={styles.sourceBrowserRow} key={folder.ServerRelativeUrl} onClick={()=>this.browseSourceFolder(folder.ServerRelativeUrl)}><span>📁</span><strong>{folder.Name}</strong><small>Open folder →</small></button>)}{this.state.sourceFiles.map(file=>{const selected=this.state.sourceSelectedFiles.some(f=>f.ServerRelativeUrl===file.ServerRelativeUrl);return <label className={styles.sourceBrowserRow} key={file.ServerRelativeUrl}><input type="checkbox" checked={selected} onChange={()=>this.toggleSourceFile(file)}/><span>📄</span><strong>{file.Name}</strong><small>{file.Length ? `${Math.max(1,Math.round(Number(file.Length)/1024))} KB` : 'Select file'}</small></label>;})}{!this.state.sourceFolders.length&&!this.state.sourceFiles.length&&<div className={styles.empty}>This folder contains no documents or subfolders.</div>}</>}</div>
