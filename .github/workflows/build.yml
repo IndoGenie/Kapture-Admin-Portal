@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'Kapture-Admin-Portal-SPFx-Source-v0.6.8.5.zip'
+      - 'Kapture-Admin-Portal-SPFx-Source-v0.6.8.6.zip'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
@@ -19,15 +19,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Require and extract exact v0.6.8.5 source archive
-        id: source
+      - name: Require and extract exact v0.6.8.6 source archive
         shell: bash
         run: |
           set -euo pipefail
-          SOURCE_ZIP="$GITHUB_WORKSPACE/Kapture-Admin-Portal-SPFx-Source-v0.6.8.5.zip"
+          SOURCE_ZIP="$GITHUB_WORKSPACE/Kapture-Admin-Portal-SPFx-Source-v0.6.8.6.zip"
           if [[ ! -s "$SOURCE_ZIP" ]]; then
-            echo "::error::Required source archive is missing from the repository root: Kapture-Admin-Portal-SPFx-Source-v0.6.8.5.zip. Commit this exact file to the same branch before running the workflow."
-            echo "Checked commit: $(git rev-parse HEAD)"
+            echo "::error::Missing exact source archive at repository root: Kapture-Admin-Portal-SPFx-Source-v0.6.8.6.zip"
+            echo "Commit: $(git rev-parse HEAD)"
             git ls-tree -r --name-only HEAD | grep -i 'Kapture-Admin-Portal-SPFx-Source' || true
             exit 1
           fi
@@ -35,16 +34,24 @@ jobs:
           unzip -q "$SOURCE_ZIP" -d "$RUNNER_TEMP/kapture-source"
           PROJECT_DIR="$RUNNER_TEMP/kapture-source/kapture_admin_fix"
           for required in package.json config/package-solution.json src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json; do
-            [[ -s "$PROJECT_DIR/$required" ]] || { echo "::error::Archive is missing $required"; exit 1; }
+            [[ -s "$PROJECT_DIR/$required" ]] || { echo "::error::Archive missing $required"; exit 1; }
           done
           node - "$PROJECT_DIR" <<'NODE'
-          const fs = require('fs'); const path = require('path'); const root = process.argv[2]; const expected = '0.6.8.5';
+          const fs = require('fs');
+          const path = require('path');
+          const root = process.argv[2];
+          const expected = '0.6.8.6';
           const files = [
             ['package.json', p => p.version],
             ['config/package-solution.json', p => p.solution && p.solution.version],
             ['src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json', p => p.version]
           ];
-          for (const [file, get] of files) { const parsed = JSON.parse(fs.readFileSync(path.join(root,file),'utf8')); const actual = get(parsed); if (actual !== expected) throw new Error(`${file} version is ${actual}; expected ${expected}`); console.log(`${file}: ${actual}`); }
+          for (const [file, get] of files) {
+            const parsed = JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
+            const actual = get(parsed);
+            if (actual !== expected) throw new Error(`${file} version is ${actual}; expected ${expected}`);
+            console.log(`${file}: ${actual}`);
+          }
           NODE
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Using exact source project: $PROJECT_DIR"
@@ -84,7 +91,7 @@ jobs:
       - name: Upload verified SPPKG
         uses: actions/upload-artifact@v4
         with:
-          name: kapture-admin-portal-sppkg-v0.6.8.5
+          name: kapture-admin-portal-sppkg-v0.6.8.6
           path: ${{ env.PROJECT_DIR }}/sharepoint/solution/kapture-admin-portal.sppkg
           if-no-files-found: error
           retention-days: 14
