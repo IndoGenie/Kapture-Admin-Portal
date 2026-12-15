@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'Kapture-Admin-Portal-SPFx-Source-v0.6.9.5-SHAREPOINT-VERSION-FIX.zip'
+      - 'Kapture-Admin-Portal-SPFx-Source-v0.6.9.6-MANUAL-UPLOAD-FIX.zip'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
@@ -19,39 +19,35 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Require and extract exact v0.6.9.5 source archive
+      - name: Extract and validate exact source archive
         shell: bash
         run: |
           set -euo pipefail
-          SOURCE_ZIP="$GITHUB_WORKSPACE/Kapture-Admin-Portal-SPFx-Source-v0.6.9.5-SHAREPOINT-VERSION-FIX.zip"
+          SOURCE_ZIP="$GITHUB_WORKSPACE/Kapture-Admin-Portal-SPFx-Source-v0.6.9.6-MANUAL-UPLOAD-FIX.zip"
           if [[ ! -s "$SOURCE_ZIP" ]]; then
-            echo "::error::Missing exact source archive at repository root: Kapture-Admin-Portal-SPFx-Source-v0.6.9.5-SHAREPOINT-VERSION-FIX.zip"
-            git ls-tree -r --name-only HEAD | grep -i 'Kapture-Admin-Portal-SPFx-Source' || true
+            echo "::error::Missing source ZIP at repository root: $(basename "$SOURCE_ZIP")"
             exit 1
           fi
           mkdir -p "$RUNNER_TEMP/kapture-source"
           unzip -q "$SOURCE_ZIP" -d "$RUNNER_TEMP/kapture-source"
           PROJECT_DIR="$RUNNER_TEMP/kapture-source/kapture_admin_fix"
-          for required in package.json config/package-solution.json src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json; do
+          for required in package.json config/package-solution.json src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json src/webparts/kaptureAdmin/components/KaptureAdmin.tsx; do
             [[ -s "$PROJECT_DIR/$required" ]] || { echo "::error::Archive missing $required"; exit 1; }
           done
           node - "$PROJECT_DIR" <<'NODE'
           const fs = require('fs');
           const path = require('path');
           const root = process.argv[2];
-          const expectedAppVersion = '0.6.9.5';
-          const expectedSolutionVersion = '0.6.10.0';
-          const checks = [
-            ['package.json', p => p.version, expectedAppVersion],
-            ['config/package-solution.json', p => p.solution && p.solution.version, expectedSolutionVersion],
-            ['src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json', p => p.version, expectedAppVersion]
-          ];
-          for (const [file, get, expected] of checks) {
-            const parsed = JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
-            const actual = get(parsed);
-            if (actual !== expected) throw new Error(`${file} version is ${actual}; expected ${expected}`);
-            console.log(`${file}: ${actual}`);
-          }
+          const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+          const solution = JSON.parse(fs.readFileSync(path.join(root, 'config/package-solution.json'), 'utf8'));
+          const webpart = JSON.parse(fs.readFileSync(path.join(root, 'src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json'), 'utf8'));
+          if (pkg.version !== '0.6.9.6') throw new Error(`package.json version ${pkg.version}; expected 0.6.9.6`);
+          if (solution.solution.version !== '0.6.10') throw new Error(`package-solution version ${solution.solution.version}; expected 0.6.10 (three numeric segments)`);
+          if (!/^\d+\.\d+\.\d+$/.test(solution.solution.version)) throw new Error('package-solution version must contain exactly three numeric segments');
+          if (solution.solution.id.toLowerCase() !== 'b8c4e0a7-7b3f-4a8d-9e12-6f1a2c8d9e41') throw new Error('SharePoint solution Product ID changed unexpectedly');
+          if (webpart.version !== '0.6.9.6') throw new Error(`Web part version ${webpart.version}; expected 0.6.9.6`);
+          if (webpart.id.toLowerCase() !== '4f9a2d81-2d6e-4b6b-9a8f-1c3d5e7f9012') throw new Error('Web part component ID changed unexpectedly');
+          console.log('Source versions and existing solution/web-part identities validated.');
           NODE
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
@@ -76,21 +72,58 @@ jobs:
         working-directory: ${{ env.PROJECT_DIR }}
         run: npx gulp package-solution --ship
 
-      - name: Verify generated SPPKG
+      - name: Normalize SharePoint AppManifest version and verify package identity
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
           set -euo pipefail
-          PACKAGE="sharepoint/solution/kapture-admin-portal.sppkg"
-          test -s "$PACKAGE"
-          unzip -t "$PACKAGE"
-          ls -lh "$PACKAGE"
-          sha256sum "$PACKAGE"
+          python3 - <<'PY'
+          import os, re, tempfile, zipfile
+          package = 'sharepoint/solution/kapture-admin-portal.sppkg'
+          expected_product_id = 'b8c4e0a7-7b3f-4a8d-9e12-6f1a2c8d9e41'
+          expected_name = 'kapture-admin-portal-client-side-solution'
+          if not os.path.isfile(package):
+              raise SystemExit('Generated SPPKG not found')
+          fd, temp_path = tempfile.mkstemp(suffix='.sppkg')
+          os.close(fd)
+          found = False
+          with zipfile.ZipFile(package, 'r') as source, zipfile.ZipFile(temp_path, 'w', zipfile.ZIP_DEFLATED) as target:
+              for item in source.infolist():
+                  data = source.read(item.filename)
+                  if item.filename == 'AppManifest.xml':
+                      text = data.decode('utf-8')
+                      if expected_product_id not in text.lower():
+                          raise SystemExit('Generated AppManifest ProductID does not match the existing Kapture solution')
+                      if expected_name not in text:
+                          raise SystemExit('Generated AppManifest Name does not match the existing Kapture solution')
+                      text, count = re.subn(r'(?<=Version=")\d+\.\d+\.\d+(?:\.\d+)?(?=")', '0.6.10.0', text, count=1)
+                      if count != 1:
+                          raise SystemExit('Could not normalize AppManifest Version attribute')
+                      data = text.encode('utf-8')
+                      found = True
+                  target.writestr(item, data)
+          if not found:
+              os.remove(temp_path)
+              raise SystemExit('AppManifest.xml not found in generated SPPKG')
+          os.replace(temp_path, package)
+          with zipfile.ZipFile(package, 'r') as check:
+              manifest = check.read('AppManifest.xml').decode('utf-8')
+              if 'Version="0.6.10.0"' not in manifest:
+                  raise SystemExit('Final AppManifest version is not 0.6.10.0')
+              if expected_product_id not in manifest.lower():
+                  raise SystemExit('Final ProductID verification failed')
+              bad = check.testzip()
+              if bad:
+                  raise SystemExit(f'Corrupt SPPKG entry: {bad}')
+          print('SPPKG AppManifest version 0.6.10.0; existing Kapture ProductID preserved; ZIP integrity PASS.')
+          PY
+          ls -lh sharepoint/solution/kapture-admin-portal.sppkg
+          sha256sum sharepoint/solution/kapture-admin-portal.sppkg
 
-      - name: Upload verified SPPKG
+      - name: Upload verified SPPKG artifact
         uses: actions/upload-artifact@v4
         with:
-          name: kapture-admin-portal-sppkg-v0.6.10.0
+          name: kapture-admin-portal-sppkg-v0.6.10.0-manual-upload-fix
           path: ${{ env.PROJECT_DIR }}/sharepoint/solution/kapture-admin-portal.sppkg
           if-no-files-found: error
           retention-days: 14
