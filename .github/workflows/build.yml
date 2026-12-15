@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'Kapture-Admin-Portal-SPFx-Source-v0.6.9.1.zip'
+      - 'Kapture-Admin-Portal-SPFx-Source-v0.6.9.3.zip'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
@@ -19,14 +19,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Require and extract exact v0.6.9.1 source archive
+      - name: Require and extract exact v0.6.9.3 source archive
         shell: bash
         run: |
           set -euo pipefail
-          SOURCE_ZIP="$GITHUB_WORKSPACE/Kapture-Admin-Portal-SPFx-Source-v0.6.9.1.zip"
+          SOURCE_ZIP="$GITHUB_WORKSPACE/Kapture-Admin-Portal-SPFx-Source-v0.6.9.3.zip"
           if [[ ! -s "$SOURCE_ZIP" ]]; then
-            echo "::error::Missing exact source archive at repository root: Kapture-Admin-Portal-SPFx-Source-v0.6.9.1.zip"
-            echo "Commit: $(git rev-parse HEAD)"
+            echo "::error::Missing exact source archive at repository root: Kapture-Admin-Portal-SPFx-Source-v0.6.9.3.zip"
             git ls-tree -r --name-only HEAD | grep -i 'Kapture-Admin-Portal-SPFx-Source' || true
             exit 1
           fi
@@ -40,7 +39,7 @@ jobs:
           const fs = require('fs');
           const path = require('path');
           const root = process.argv[2];
-          const expected = '0.6.9.1';
+          const expected = '0.6.9.3';
           const files = [
             ['package.json', p => p.version],
             ['config/package-solution.json', p => p.solution && p.solution.version],
@@ -54,7 +53,6 @@ jobs:
           }
           NODE
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Using exact source project: $PROJECT_DIR"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -91,7 +89,7 @@ jobs:
       - name: Upload verified SPPKG
         uses: actions/upload-artifact@v4
         with:
-          name: kapture-admin-portal-sppkg-v0.6.9.1
+          name: kapture-admin-portal-sppkg-v0.6.9.3
           path: ${{ env.PROJECT_DIR }}/sharepoint/solution/kapture-admin-portal.sppkg
           if-no-files-found: error
           retention-days: 14
