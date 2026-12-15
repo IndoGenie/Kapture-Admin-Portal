@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'Kapture-Admin-Portal-SPFx-Source-v0.6.9.5-PACKAGING-FIX.zip'
+      - 'Kapture-Admin-Portal-SPFx-Source-v0.6.9.5-SHAREPOINT-VERSION-FIX.zip'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
@@ -19,13 +19,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Require and extract corrected v0.6.9.5 source archive
+      - name: Require and extract exact v0.6.9.5 source archive
         shell: bash
         run: |
           set -euo pipefail
-          SOURCE_ZIP="$GITHUB_WORKSPACE/Kapture-Admin-Portal-SPFx-Source-v0.6.9.5-PACKAGING-FIX.zip"
+          SOURCE_ZIP="$GITHUB_WORKSPACE/Kapture-Admin-Portal-SPFx-Source-v0.6.9.5-SHAREPOINT-VERSION-FIX.zip"
           if [[ ! -s "$SOURCE_ZIP" ]]; then
-            echo "::error::Missing exact source archive at repository root: Kapture-Admin-Portal-SPFx-Source-v0.6.9.5-PACKAGING-FIX.zip"
+            echo "::error::Missing exact source archive at repository root: Kapture-Admin-Portal-SPFx-Source-v0.6.9.5-SHAREPOINT-VERSION-FIX.zip"
             git ls-tree -r --name-only HEAD | grep -i 'Kapture-Admin-Portal-SPFx-Source' || true
             exit 1
           fi
@@ -39,20 +39,19 @@ jobs:
           const fs = require('fs');
           const path = require('path');
           const root = process.argv[2];
-          const expectedRelease = '0.6.9.5';
+          const expectedAppVersion = '0.6.9.5';
+          const expectedSolutionVersion = '0.6.10.0';
           const checks = [
-            { file: 'package.json', expected: expectedRelease, get: p => p.version },
-            { file: 'config/package-solution.json', expected: '0.6.10', get: p => p.solution && p.solution.version },
-            { file: 'src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json', expected: expectedRelease, get: p => p.version }
+            ['package.json', p => p.version, expectedAppVersion],
+            ['config/package-solution.json', p => p.solution && p.solution.version, expectedSolutionVersion],
+            ['src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json', p => p.version, expectedAppVersion]
           ];
-          for (const check of checks) {
-            const parsed = JSON.parse(fs.readFileSync(path.join(root, check.file), 'utf8'));
-            const actual = check.get(parsed);
-            if (actual !== check.expected) throw new Error(`${check.file} version is ${actual}; expected ${check.expected}`);
-            console.log(`${check.file}: ${actual} (valid)`);
+          for (const [file, get, expected] of checks) {
+            const parsed = JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
+            const actual = get(parsed);
+            if (actual !== expected) throw new Error(`${file} version is ${actual}; expected ${expected}`);
+            console.log(`${file}: ${actual}`);
           }
-          const solutionVersion = checks[1].expected;
-          if (!/^\d+\.\d+\.\d+$/.test(solutionVersion)) throw new Error('SPFx solution version must contain exactly three numeric segments');
           NODE
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
@@ -91,7 +90,7 @@ jobs:
       - name: Upload verified SPPKG
         uses: actions/upload-artifact@v4
         with:
-          name: kapture-admin-portal-sppkg-v0.6.9.5
+          name: kapture-admin-portal-sppkg-v0.6.10.0
           path: ${{ env.PROJECT_DIR }}/sharepoint/solution/kapture-admin-portal.sppkg
           if-no-files-found: error
           retention-days: 14
