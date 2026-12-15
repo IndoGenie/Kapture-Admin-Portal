@@ -40,16 +40,18 @@ jobs:
           const path = require('path');
           const root = process.argv[2];
           const expected = '0.6.9.5';
-          const files = [
-            ['package.json', p => p.version],
-            ['config/package-solution.json', p => p.solution && p.solution.version],
-            ['src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json', p => p.version]
+          const checks = [
+            { file: 'package.json', get: p => p.version, valid: v => v === expected },
+            // SPFx package-solution.json requires a four-part version (major.minor.patch.revision).
+            // The release tag is three-part, so accept the matching .0 revision here.
+            { file: 'config/package-solution.json', get: p => p.solution && p.solution.version, valid: v => v === `${expected}.0` },
+            { file: 'src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json', get: p => p.version, valid: v => v === expected }
           ];
-          for (const [file, get] of files) {
-            const parsed = JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
-            const actual = get(parsed);
-            if (actual !== expected) throw new Error(`${file} version is ${actual}; expected ${expected}`);
-            console.log(`${file}: ${actual}`);
+          for (const check of checks) {
+            const parsed = JSON.parse(fs.readFileSync(path.join(root, check.file), 'utf8'));
+            const actual = check.get(parsed);
+            if (!check.valid(actual)) throw new Error(`${check.file} version is ${actual}; expected ${check.file.includes('package-solution') ? `${expected}.0` : expected}`);
+            console.log(`${check.file}: ${actual} (valid)`);
           }
           NODE
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
