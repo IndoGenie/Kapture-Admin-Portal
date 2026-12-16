@@ -4,7 +4,8 @@ on:
   push:
     branches: [main]
     paths:
-      - 'Kapture-Admin-Portal-SPFx-Source-v0.6.9.15-UPLOAD-RETRY-DIAGNOSTICS-SYNTAX-FIX.zip'
+      - 'Kapture-Admin-Portal-SPFx-Source-v0.6.9.15*.zip'
+      - 'Kapture-Admin-Portal-v0.6.9.15*RELEASE*.zip'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
@@ -24,9 +25,34 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          SOURCE_ZIP="$GITHUB_WORKSPACE/Kapture-Admin-Portal-SPFx-Source-v0.6.9.15-UPLOAD-RETRY-DIAGNOSTICS-SYNTAX-FIX.zip"
-          test -s "$SOURCE_ZIP" || { echo "::error::Missing exact source archive"; exit 1; }
-          mkdir -p "$RUNNER_TEMP/kapture-source"
+          mkdir -p "$RUNNER_TEMP/kapture-source" "$RUNNER_TEMP/kapture-release"
+          # Accept the standalone source ZIP (including GitHub's duplicate suffixes),
+          # or extract the source ZIP embedded in the consolidated release ZIP.
+          mapfile -t SOURCE_CANDIDATES < <(find "$GITHUB_WORKSPACE" -maxdepth 1 -type f -name 'Kapture-Admin-Portal-SPFx-Source-v0.6.9.15*.zip' -print | sort)
+          if [ "${#SOURCE_CANDIDATES[@]}" -eq 1 ]; then
+            SOURCE_ZIP="${SOURCE_CANDIDATES[0]}"
+          elif [ "${#SOURCE_CANDIDATES[@]}" -gt 1 ]; then
+            printf 'Multiple v0.6.9.15 source archives found:\n%s\n' "${SOURCE_CANDIDATES[@]}"
+            echo "::error::Keep exactly one v0.6.9.15 source ZIP at the repository root."
+            exit 1
+          else
+            mapfile -t RELEASE_CANDIDATES < <(find "$GITHUB_WORKSPACE" -maxdepth 1 -type f -name 'Kapture-Admin-Portal-v0.6.9.15*RELEASE*.zip' -print | sort)
+            if [ "${#RELEASE_CANDIDATES[@]}" -ne 1 ]; then
+              echo "::error::No standalone v0.6.9.15 source ZIP or consolidated release ZIP found at repository root."
+              echo "Repository-root ZIP files:"
+              find "$GITHUB_WORKSPACE" -maxdepth 1 -type f -name '*.zip' -printf '%f\n' | sort || true
+              exit 1
+            fi
+            unzip -q "${RELEASE_CANDIDATES[0]}" -d "$RUNNER_TEMP/kapture-release"
+            mapfile -t EMBEDDED_CANDIDATES < <(find "$RUNNER_TEMP/kapture-release" -type f -name 'Kapture-Admin-Portal-SPFx-Source-v0.6.9.15*.zip' -print | sort)
+            if [ "${#EMBEDDED_CANDIDATES[@]}" -ne 1 ]; then
+              echo "::error::Release ZIP must contain exactly one v0.6.9.15 source ZIP."
+              find "$RUNNER_TEMP/kapture-release" -type f -printf '%P\n' | sort || true
+              exit 1
+            fi
+            SOURCE_ZIP="${EMBEDDED_CANDIDATES[0]}"
+          fi
+          echo "Using source archive: $(basename "$SOURCE_ZIP")"
           unzip -q "$SOURCE_ZIP" -d "$RUNNER_TEMP/kapture-source"
           PROJECT_DIR="$RUNNER_TEMP/kapture-source/kapture_admin_fix"
           for required in package.json config/package-solution.json src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json src/webparts/kaptureAdmin/components/KaptureAdmin.tsx; do
@@ -68,46 +94,3 @@ jobs:
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '18.19.0'
-
-      - name: Install dependencies
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: npm install --no-audit --no-fund
-
-      - name: Clean project
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: npx gulp clean
-
-      - name: Bundle SPFx solution
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: npx gulp bundle --ship
-
-      - name: Package SharePoint solution
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: npx gulp package-solution --ship
-
-      - name: Verify generated SPPKG and production identity
-        working-directory: ${{ env.PROJECT_DIR }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          PACKAGE="sharepoint/solution/kapture-admin-portal.sppkg"
-          test -s "$PACKAGE"
-          unzip -t "$PACKAGE"
-          unzip -p "$PACKAGE" AppManifest.xml > "$RUNNER_TEMP/AppManifest.xml"
-          grep -q 'ProductID="b8c4e0a7-7b3f-4a8d-9e12-6f1a2c8d9e41"' "$RUNNER_TEMP/AppManifest.xml"
-          grep -q 'Version="0.6.9.15"' "$RUNNER_TEMP/AppManifest.xml"
-          unzip -p "$PACKAGE" '*/WebPart_*.xml' | grep -q '4f9a2d81-2d6e-4b6b-9a8f-1c3d5e7f9012'
-          echo "Verified package identity and version: $PACKAGE"
-          ls -lh "$PACKAGE"
-          sha256sum "$PACKAGE"
-
-      - name: Upload generated SPPKG as workflow artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: kapture-admin-portal-sppkg-v0.6.9.15
-          path: ${{ env.PROJECT_DIR }}/sharepoint/solution/kapture-admin-portal.sppkg
-          if-no-files-found: error
-          retention-days: 14
