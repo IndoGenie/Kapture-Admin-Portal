@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'Kapture-Admin-Portal-SPFx-Source-v0.6.9.13-COMPUTER-UPLOAD-RECOVERY.zip'
+      - 'Kapture-Admin-Portal-SPFx-Source-v0.6.9.14-UPLOAD-RETRY-DIAGNOSTICS.zip'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
@@ -19,12 +19,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract and validate v0.6.9.13 source
+      - name: Extract and validate v0.6.9.14 source
         id: source
         shell: bash
         run: |
           set -euo pipefail
-          SOURCE_ZIP="$GITHUB_WORKSPACE/Kapture-Admin-Portal-SPFx-Source-v0.6.9.13-COMPUTER-UPLOAD-RECOVERY.zip"
+          SOURCE_ZIP="$GITHUB_WORKSPACE/Kapture-Admin-Portal-SPFx-Source-v0.6.9.14-UPLOAD-RETRY-DIAGNOSTICS.zip"
           test -s "$SOURCE_ZIP" || { echo "::error::Missing exact source archive"; exit 1; }
           mkdir -p "$RUNNER_TEMP/kapture-source"
           unzip -q "$SOURCE_ZIP" -d "$RUNNER_TEMP/kapture-source"
@@ -62,6 +62,7 @@ jobs:
           if (folderFn.includes('data.ServerRelativeUrl') || folderFn.includes('return value.replace')) throw new Error('Folder resolver must preserve the decoded configured path used by the confirmed production package');
           if (!upload.includes('let destination = root;') || !upload.includes('destination += `/${meta.category}`')) throw new Error('Computer uploader must construct the destination from the configured decoded root');
           if (!source.includes('onFileChange') || !source.includes('onManifestChange') || !source.includes('downloadManifestTemplate')) throw new Error('Computer multi-file / Excel-CSV manifest upload controls are missing');
+          if (!source.includes('KAPTURE_UPLOAD_RETRY_IDEMPOTENT_V0_6_9_14') || !upload.includes('alreadyPresent') || !upload.includes('pre-upload check failed') || !upload.includes('Upload diagnostics')) throw new Error('Idempotent retry and per-file diagnostic handling are missing');
           console.log('Validated: original app identity, four-part version, exact confirmed production computer-upload path construction, bulk manifest controls, and removal of direct SharePoint folder import.');
           NODE
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
@@ -106,7 +107,7 @@ jobs:
       - name: Upload generated SPPKG as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: kapture-admin-portal-sppkg-v0.6.9.13
+          name: kapture-admin-portal-sppkg-v0.6.9.14
           path: ${{ env.PROJECT_DIR }}/sharepoint/solution/kapture-admin-portal.sppkg
           if-no-files-found: error
           retention-days: 14
