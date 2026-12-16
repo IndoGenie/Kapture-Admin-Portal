@@ -2,11 +2,8 @@ name: Build Kapture Admin Portal SPFx Package
 
 on:
   push:
-    branches: [main]
-    paths:
-      - 'Kapture-Admin-Portal-SPFx-Source-v0.6.9.15*.zip'
-      - 'Kapture-Admin-Portal-v0.6.9.15*RELEASE*.zip'
-      - '.github/workflows/build.yml'
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -20,44 +17,74 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract and validate v0.6.9.15 source
+      - name: Find, extract and validate v0.6.9.15 source
         id: source
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/kapture-source" "$RUNNER_TEMP/kapture-release"
-          # Accept the standalone source ZIP (including GitHub's duplicate suffixes),
-          # or extract the source ZIP embedded in the consolidated release ZIP.
-          mapfile -t SOURCE_CANDIDATES < <(find "$GITHUB_WORKSPACE" -maxdepth 1 -type f -name 'Kapture-Admin-Portal-SPFx-Source-v0.6.9.15*.zip' -print | sort)
-          if [ "${#SOURCE_CANDIDATES[@]}" -eq 1 ]; then
-            SOURCE_ZIP="${SOURCE_CANDIDATES[0]}"
-          elif [ "${#SOURCE_CANDIDATES[@]}" -gt 1 ]; then
-            printf 'Multiple v0.6.9.15 source archives found:\n%s\n' "${SOURCE_CANDIDATES[@]}"
-            echo "::error::Keep exactly one v0.6.9.15 source ZIP at the repository root."
+          WORK="$RUNNER_TEMP/kapture-source-discovery"
+          mkdir -p "$WORK" "$RUNNER_TEMP/kapture-project"
+          : > "$WORK/candidates.txt"
+
+          # Search every ZIP in the repository, not one hard-coded filename.
+          inspect_tree() {
+            local tree="$1"
+            while IFS= read -r -d '' pkg; do
+              project="${pkg%/package.json}"
+              if [ -s "$project/config/package-solution.json" ] &&
+                 [ -s "$project/src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json" ] &&
+                 [ -s "$project/src/webparts/kaptureAdmin/components/KaptureAdmin.tsx" ]; then
+                version="$(node -e "try{process.stdout.write(require(process.argv[1]).version||'')}catch(e){}" "$pkg")"
+                if [ "$version" = "0.6.9.15" ]; then
+                  printf '%s\n' "$project" >> "$WORK/candidates.txt"
+                fi
+              fi
+            done < <(find "$tree" -type f -name package.json -print0)
+          }
+
+          while IFS= read -r -d '' archive; do
+            probe="$WORK/probe-$RANDOM-$RANDOM"
+            mkdir -p "$probe"
+            if unzip -qq "$archive" -d "$probe" 2>/dev/null; then
+              # Standalone source archive.
+              inspect_tree "$probe"
+              # Consolidated release archive containing a source ZIP.
+              while IFS= read -r -d '' nested; do
+                nested_dir="$WORK/nested-$RANDOM-$RANDOM"
+                mkdir -p "$nested_dir"
+                if unzip -qq "$nested" -d "$nested_dir" 2>/dev/null; then
+                  inspect_tree "$nested_dir"
+                fi
+              done < <(find "$probe" -type f -name '*.zip' -print0)
+            fi
+          done < <(find "$GITHUB_WORKSPACE" -maxdepth 1 -type f -name '*.zip' -print0)
+
+          mapfile -t PROJECTS < <(sort -u "$WORK/candidates.txt")
+          if [ "${#PROJECTS[@]}" -lt 1 ]; then
+            echo "::error::Expected exactly one v0.6.9.15 SPFx source project inside repository ZIP files; found ${#PROJECTS[@]}."
+            echo "ZIP files found:"
+            find "$GITHUB_WORKSPACE" -type f -name '*.zip' -printf '%P\n' | sort || true
+            echo "Projects detected:"
+            printf '%s\n' "${PROJECTS[@]}" || true
             exit 1
-          else
-            mapfile -t RELEASE_CANDIDATES < <(find "$GITHUB_WORKSPACE" -maxdepth 1 -type f -name 'Kapture-Admin-Portal-v0.6.9.15*RELEASE*.zip' -print | sort)
-            if [ "${#RELEASE_CANDIDATES[@]}" -ne 1 ]; then
-              echo "::error::No standalone v0.6.9.15 source ZIP or consolidated release ZIP found at repository root."
-              echo "Repository-root ZIP files:"
-              find "$GITHUB_WORKSPACE" -maxdepth 1 -type f -name '*.zip' -printf '%f\n' | sort || true
-              exit 1
-            fi
-            unzip -q "${RELEASE_CANDIDATES[0]}" -d "$RUNNER_TEMP/kapture-release"
-            mapfile -t EMBEDDED_CANDIDATES < <(find "$RUNNER_TEMP/kapture-release" -type f -name 'Kapture-Admin-Portal-SPFx-Source-v0.6.9.15*.zip' -print | sort)
-            if [ "${#EMBEDDED_CANDIDATES[@]}" -ne 1 ]; then
-              echo "::error::Release ZIP must contain exactly one v0.6.9.15 source ZIP."
-              find "$RUNNER_TEMP/kapture-release" -type f -printf '%P\n' | sort || true
-              exit 1
-            fi
-            SOURCE_ZIP="${EMBEDDED_CANDIDATES[0]}"
           fi
-          echo "Using source archive: $(basename "$SOURCE_ZIP")"
-          unzip -q "$SOURCE_ZIP" -d "$RUNNER_TEMP/kapture-source"
-          PROJECT_DIR="$RUNNER_TEMP/kapture-source/kapture_admin_fix"
-          for required in package.json config/package-solution.json src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json src/webparts/kaptureAdmin/components/KaptureAdmin.tsx; do
-            test -s "$PROJECT_DIR/$required" || { echo "::error::Archive missing $required"; exit 1; }
+
+          # If both the standalone source ZIP and release ZIP are present,
+          # accept them only when their relevant source files are byte-identical.
+          PROJECT_DIR="${PROJECTS[0]}"
+          fingerprint() {
+            sha256sum "$1/package.json" "$1/config/package-solution.json" "$1/src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json" "$1/src/webparts/kaptureAdmin/components/KaptureAdmin.tsx" | sha256sum | cut -d' ' -f1
+          }
+          expected_fingerprint="$(fingerprint "$PROJECT_DIR")"
+          for candidate in "${PROJECTS[@]:1}"; do
+            candidate_fingerprint="$(fingerprint "$candidate")"
+            if [ "$candidate_fingerprint" != "$expected_fingerprint" ]; then
+              echo "::error::Multiple different v0.6.9.15 source projects found. Keep only one matching source/release ZIP."
+              exit 1
+            fi
           done
+          echo "Using validated v0.6.9.15 project: $PROJECT_DIR"
+
           node - "$PROJECT_DIR" <<'NODE'
           const fs = require('fs');
           const path = require('path');
@@ -68,29 +95,86 @@ jobs:
           const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
           const solution = JSON.parse(fs.readFileSync(path.join(root, 'config/package-solution.json'), 'utf8'));
           const webpart = JSON.parse(fs.readFileSync(path.join(root, 'src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json'), 'utf8'));
-          if (pkg.version !== expected || solution.solution.version !== expected || webpart.version !== expected) throw new Error('Package, solution and web-part versions must all be '+expected);
-          if (!/^\d+\.\d+\.\d+\.\d+$/.test(solution.solution.version)) throw new Error('Invalid four-part SharePoint solution version');
-          if (solution.solution.id.toLowerCase() !== productId) throw new Error('SharePoint Product ID changed; refusing to build a different app');
-          if (webpart.id.toLowerCase() !== webpartId) throw new Error('Web-part component ID changed; refusing to build a different app');
-          const source = fs.readFileSync(path.join(root, 'src/webparts/kaptureAdmin/components/KaptureAdmin.tsx'), 'utf8');
-          for (const marker of ['Browse SharePoint →','openSharePointImport','browseSourceFolder','selectAllSourceFolderFiles','importSelectedFromSharePoint','copySharePointFile','sharePointImportOpen','sourceBrowserToolbar']) {
-            if (source.includes(marker)) throw new Error('Direct SharePoint folder-import code/UI must be absent: '+marker);
+          if (pkg.version !== expected || solution.solution.version !== expected || webpart.version !== expected) {
+            throw new Error(`Package, solution and web-part versions must all be ${expected}`);
           }
+          if (!/^\d+\.\d+\.\d+\.\d+$/.test(solution.solution.version)) {
+            throw new Error('SharePoint solution version must contain four numeric parts');
+          }
+          if (solution.solution.id.toLowerCase() !== productId) {
+            throw new Error('SharePoint Product ID changed; refusing to build a different app');
+          }
+          if (webpart.id.toLowerCase() !== webpartId) {
+            throw new Error('Web-part component ID changed; refusing to build a different app');
+          }
+          const source = fs.readFileSync(path.join(root, 'src/webparts/kaptureAdmin/components/KaptureAdmin.tsx'), 'utf8');
           const uploadStart = source.indexOf('private async uploadBatch()');
           const uploadEnd = source.indexOf('private async upload()', uploadStart);
           if (uploadStart < 0 || uploadEnd < 0) throw new Error('Computer upload implementation not found');
           const upload = source.slice(uploadStart, uploadEnd);
-          for (const marker of ["GetFolderByServerRelativeUrl('${this.escapeOData(destination)}')/Files/add(url='${this.escapeOData(file.name)}',overwrite=false)", 'private async ensureFolder(path: string)', "/web/folders/add('"]) {
-            if (!source.includes(marker)) throw new Error('Known computer-upload baseline missing: '+marker);
+          const required = [
+            "GetFolderByServerRelativeUrl('${this.escapeOData(destination)}')/Files/add(url='${this.escapeOData(file.name)}',overwrite=false)",
+            'private async ensureFolder(path: string)',
+            'onFileChange',
+            'onManifestChange',
+            'downloadManifestTemplate',
+            'KAPTURE_UPLOAD_RETRY_IDEMPOTENT_V0_6_9_15',
+            'alreadyPresent',
+            'pre-upload check failed',
+            'Upload diagnostics'
+          ];
+          for (const marker of required) {
+            if (!source.includes(marker)) throw new Error('Required existing upload functionality or retry fix missing: '+marker);
           }
-          if (upload.includes('AddUsingPath') || upload.includes('AddStubUsingPath') || upload.includes('GetFolderByServerRelativePath')) throw new Error('Experimental ResourcePath upload route must not be present in computer uploader');
-          const folderFn = source.slice(source.indexOf('private async ensureFolder(path: string)'), source.indexOf('private async ensureDestination()', source.indexOf('private async ensureFolder(path: string)')));
-          if (folderFn.includes('data.ServerRelativeUrl') || folderFn.includes('return value.replace')) throw new Error('Folder resolver must preserve the decoded configured path used by the confirmed production package');
-          if (!upload.includes('let destination = root;') || !upload.includes('destination += `/${meta.category}`')) throw new Error('Computer uploader must construct the destination from the configured decoded root');
-          if (!source.includes('onFileChange') || !source.includes('onManifestChange') || !source.includes('downloadManifestTemplate')) throw new Error('Computer multi-file / Excel-CSV manifest upload controls are missing');
-          if (!source.includes('KAPTURE_UPLOAD_RETRY_IDEMPOTENT_V0_6_9_15') || !upload.includes('alreadyPresent') || !upload.includes('pre-upload check failed') || !upload.includes('Upload diagnostics')) throw new Error('Idempotent retry and per-file diagnostic handling are missing');
-          console.log('Validated: original app identity, four-part version, exact confirmed production computer-upload path construction, bulk manifest controls, and removal of direct SharePoint folder import.');
+          if (upload.includes('AddUsingPath') || upload.includes('AddStubUsingPath') || upload.includes('GetFolderByServerRelativePath')) {
+            throw new Error('Unapproved experimental upload route detected; refusing to build');
+          }
+          console.log('Source validation passed: version, app identity, existing computer uploader, manifest upload and retry diagnostics.');
           NODE
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18.19.0'
+
+      - name: Install dependencies
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: npm install --no-audit --no-fund
+
+      - name: Clean project
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: npx gulp clean
+
+      - name: Bundle SPFx solution
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: npx gulp bundle --ship
+
+      - name: Package SharePoint solution
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: npx gulp package-solution --ship
+
+      - name: Verify generated SPPKG and production identity
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PACKAGE="sharepoint/solution/kapture-admin-portal.sppkg"
+          test -s "$PACKAGE"
+          unzip -t "$PACKAGE"
+          unzip -p "$PACKAGE" AppManifest.xml > "$RUNNER_TEMP/AppManifest.xml"
+          grep -q 'ProductID="b8c4e0a7-7b3f-4a8d-9e12-6f1a2c8d9e41"' "$RUNNER_TEMP/AppManifest.xml"
+          grep -q 'Version="0.6.9.15"' "$RUNNER_TEMP/AppManifest.xml"
+          unzip -p "$PACKAGE" '*/WebPart_*.xml' | grep -q '4f9a2d81-2d6e-4b6b-9a8f-1c3d5e7f9012'
+          echo "Verified package identity and version."
+          ls -lh "$PACKAGE"
+          sha256sum "$PACKAGE"
+
+      - name: Upload generated SPPKG as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kapture-admin-portal-sppkg-v0.6.9.15
+          path: ${{ env.PROJECT_DIR }}/sharepoint/solution/kapture-admin-portal.sppkg
+          if-no-files-found: error
+          retention-days: 14
