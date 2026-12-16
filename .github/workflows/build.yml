@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'Kapture-Admin-Portal-SPFx-Source-v0.6.9.11-PRODUCTION-UPLOAD-RECOVERY.zip'
+      - 'Kapture-Admin-Portal-SPFx-Source-v0.6.9.12-COMPUTER-UPLOAD-ONLY.zip'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
@@ -19,55 +19,49 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract and validate exact v0.6.9.11 source archive
+      - name: Extract and validate v0.6.9.12 source
         id: source
         shell: bash
         run: |
           set -euo pipefail
-          SOURCE_ZIP="$GITHUB_WORKSPACE/Kapture-Admin-Portal-SPFx-Source-v0.6.9.11-PRODUCTION-UPLOAD-RECOVERY.zip"
-          if [[ ! -s "$SOURCE_ZIP" ]]; then
-            echo "::error::Missing exact source archive at repository root: $(basename "$SOURCE_ZIP")"
-            exit 1
-          fi
+          SOURCE_ZIP="$GITHUB_WORKSPACE/Kapture-Admin-Portal-SPFx-Source-v0.6.9.12-COMPUTER-UPLOAD-ONLY.zip"
+          test -s "$SOURCE_ZIP" || { echo "::error::Missing exact source archive"; exit 1; }
           mkdir -p "$RUNNER_TEMP/kapture-source"
           unzip -q "$SOURCE_ZIP" -d "$RUNNER_TEMP/kapture-source"
           PROJECT_DIR="$RUNNER_TEMP/kapture-source/kapture_admin_fix"
           for required in package.json config/package-solution.json src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json src/webparts/kaptureAdmin/components/KaptureAdmin.tsx; do
-            [[ -s "$PROJECT_DIR/$required" ]] || { echo "::error::Archive missing $required"; exit 1; }
+            test -s "$PROJECT_DIR/$required" || { echo "::error::Archive missing $required"; exit 1; }
           done
           node - "$PROJECT_DIR" <<'NODE'
           const fs = require('fs');
           const path = require('path');
           const root = process.argv[2];
-          const expected = '0.6.9.11';
+          const expected = '0.6.9.12';
           const productId = 'b8c4e0a7-7b3f-4a8d-9e12-6f1a2c8d9e41';
           const webpartId = '4f9a2d81-2d6e-4b6b-9a8f-1c3d5e7f9012';
           const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
           const solution = JSON.parse(fs.readFileSync(path.join(root, 'config/package-solution.json'), 'utf8'));
           const webpart = JSON.parse(fs.readFileSync(path.join(root, 'src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json'), 'utf8'));
-          if (pkg.version !== expected) throw new Error(`package.json version ${pkg.version}; expected ${expected}`);
-          if (solution.solution.version !== expected || !/^\d+\.\d+\.\d+\.\d+$/.test(solution.solution.version)) throw new Error(`Invalid SPFx solution version ${solution.solution.version}; expected ${expected}`);
-          if (webpart.version !== expected) throw new Error(`Web-part version ${webpart.version}; expected ${expected}`);
-          if (solution.solution.id.toLowerCase() !== productId) throw new Error('SharePoint Product ID changed; refusing to build a different app.');
-          if (webpart.id.toLowerCase() !== webpartId) throw new Error('Web-part component ID changed; refusing to build a different app.');
+          if (pkg.version !== expected || solution.solution.version !== expected || webpart.version !== expected) throw new Error('Package, solution and web-part versions must all be '+expected);
+          if (!/^\d+\.\d+\.\d+\.\d+$/.test(solution.solution.version)) throw new Error('Invalid four-part SharePoint solution version');
+          if (solution.solution.id.toLowerCase() !== productId) throw new Error('SharePoint Product ID changed; refusing to build a different app');
+          if (webpart.id.toLowerCase() !== webpartId) throw new Error('Web-part component ID changed; refusing to build a different app');
           const source = fs.readFileSync(path.join(root, 'src/webparts/kaptureAdmin/components/KaptureAdmin.tsx'), 'utf8');
+          for (const marker of ['Browse SharePoint →','openSharePointImport','browseSourceFolder','selectAllSourceFolderFiles','importSelectedFromSharePoint','copySharePointFile','sharePointImportOpen','sourceBrowserToolbar']) {
+            if (source.includes(marker)) throw new Error('Direct SharePoint folder-import code/UI must be absent: '+marker);
+          }
           const uploadStart = source.indexOf('private async uploadBatch()');
           const uploadEnd = source.indexOf('private async upload()', uploadStart);
-          if (uploadStart < 0 || uploadEnd < 0) throw new Error('Could not isolate the computer upload implementation.');
+          if (uploadStart < 0 || uploadEnd < 0) throw new Error('Computer upload implementation not found');
           const upload = source.slice(uploadStart, uploadEnd);
-          for (const marker of ["GetFolderByServerRelativeUrl('${this.escapeOData(destination)}')/Files/add(url='${this.escapeOData(file.name)}',overwrite=false)", 'AddStubUsingPath', 'GetFileByServerRelativePath', 'private async ensureFolder(path: string)', "/web/folders/add('"]) {
-            if (!source.includes(marker)) throw new Error(`Upload recovery regression: missing ${marker}`);
+          for (const marker of ["GetFolderByServerRelativeUrl('${this.escapeOData(destination)}')/Files/add(url='${this.escapeOData(file.name)}',overwrite=false)", 'private async ensureFolder(path: string)', "/web/folders/add('"]) {
+            if (!source.includes(marker)) throw new Error('Known computer-upload baseline missing: '+marker);
           }
-          if (upload.includes('AddUsingPath')) throw new Error('Invalid REST AddUsingPath method remains in computer upload.');
-          for (const marker of ['openSharePointImport', 'browseSourceFolder', 'selectAllSourceFolderFiles', 'copySharePointFile', 'importSelectedFromSharePoint', 'Browse SharePoint →']) {
-            if (!source.includes(marker)) throw new Error(`SharePoint folder-import capability missing: ${marker}`);
-          }
-          if (source.includes('Direct SharePoint folder import is temporarily disabled')) throw new Error('SharePoint import UI is disabled.');
-          console.log('Validated exact package versions, existing production application IDs, classic upload route, ResourcePath AddStubUsingPath fallback, and SharePoint folder-import code.');
+          if (upload.includes('AddUsingPath') || upload.includes('AddStubUsingPath') || upload.includes('GetFolderByServerRelativePath')) throw new Error('Experimental ResourcePath upload route must not be present in computer uploader');
+          if (!source.includes('onFileChange') || !source.includes('onManifestChange') || !source.includes('downloadManifestTemplate')) throw new Error('Computer multi-file / Excel-CSV manifest upload controls are missing');
+          console.log('Validated: original app identity, four-part version, computer upload baseline, bulk manifest controls, and removal of direct SharePoint folder import.');
           NODE
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Using exact source: $SOURCE_ZIP"
-          echo "Using project: $PROJECT_DIR"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -100,16 +94,16 @@ jobs:
           unzip -t "$PACKAGE"
           unzip -p "$PACKAGE" AppManifest.xml > "$RUNNER_TEMP/AppManifest.xml"
           grep -q 'ProductID="b8c4e0a7-7b3f-4a8d-9e12-6f1a2c8d9e41"' "$RUNNER_TEMP/AppManifest.xml"
-          grep -q 'Version="0.6.9.11"' "$RUNNER_TEMP/AppManifest.xml"
+          grep -q 'Version="0.6.9.12"' "$RUNNER_TEMP/AppManifest.xml"
           unzip -p "$PACKAGE" '*/WebPart_*.xml' | grep -q '4f9a2d81-2d6e-4b6b-9a8f-1c3d5e7f9012'
-          echo "Verified package integrity, existing Product ID, web-part ID and version 0.6.9.11."
+          echo "Verified package identity and version: $PACKAGE"
           ls -lh "$PACKAGE"
           sha256sum "$PACKAGE"
 
       - name: Upload generated SPPKG as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: kapture-admin-portal-sppkg-v0.6.9.11
+          name: kapture-admin-portal-sppkg-v0.6.9.12
           path: ${{ env.PROJECT_DIR }}/sharepoint/solution/kapture-admin-portal.sppkg
           if-no-files-found: error
           retention-days: 14
