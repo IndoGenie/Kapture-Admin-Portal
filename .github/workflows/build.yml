@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'Kapture-Admin-Portal-SPFx-Source-v0.6.9.10-PRODUCTION-UPLOAD-BASELINE.zip'
+      - 'Kapture-Admin-Portal-SPFx-Source-v0.6.9.11-PRODUCTION-UPLOAD-RECOVERY.zip'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
@@ -19,12 +19,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract and validate exact v0.6.9.10 source archive
+      - name: Extract and validate exact v0.6.9.11 source archive
         id: source
         shell: bash
         run: |
           set -euo pipefail
-          SOURCE_ZIP="$GITHUB_WORKSPACE/Kapture-Admin-Portal-SPFx-Source-v0.6.9.10-PRODUCTION-UPLOAD-BASELINE.zip"
+          SOURCE_ZIP="$GITHUB_WORKSPACE/Kapture-Admin-Portal-SPFx-Source-v0.6.9.11-PRODUCTION-UPLOAD-RECOVERY.zip"
           if [[ ! -s "$SOURCE_ZIP" ]]; then
             echo "::error::Missing exact source archive at repository root: $(basename "$SOURCE_ZIP")"
             exit 1
@@ -39,7 +39,7 @@ jobs:
           const fs = require('fs');
           const path = require('path');
           const root = process.argv[2];
-          const expected = '0.6.9.10';
+          const expected = '0.6.9.11';
           const productId = 'b8c4e0a7-7b3f-4a8d-9e12-6f1a2c8d9e41';
           const webpartId = '4f9a2d81-2d6e-4b6b-9a8f-1c3d5e7f9012';
           const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -55,15 +55,15 @@ jobs:
           const uploadEnd = source.indexOf('private async upload()', uploadStart);
           if (uploadStart < 0 || uploadEnd < 0) throw new Error('Could not isolate the computer upload implementation.');
           const upload = source.slice(uploadStart, uploadEnd);
-          for (const marker of ["GetFolderByServerRelativeUrl('${this.escapeOData(destination)}')/Files/add(url='${this.escapeOData(file.name)}',overwrite=false)", 'private async ensureFolder(path: string)', "/web/folders/add('"]) {
-            if (!source.includes(marker)) throw new Error(`Production upload regression: missing ${marker}`);
+          for (const marker of ["GetFolderByServerRelativeUrl('${this.escapeOData(destination)}')/Files/add(url='${this.escapeOData(file.name)}',overwrite=false)", 'AddStubUsingPath', 'GetFileByServerRelativePath', 'private async ensureFolder(path: string)', "/web/folders/add('"]) {
+            if (!source.includes(marker)) throw new Error(`Upload recovery regression: missing ${marker}`);
           }
-          if (upload.includes('AddUsingPath') || upload.includes('GetFolderByServerRelativePath')) throw new Error('Computer upload regressed to the ResourcePath upload endpoint.');
+          if (upload.includes('AddUsingPath')) throw new Error('Invalid REST AddUsingPath method remains in computer upload.');
           for (const marker of ['openSharePointImport', 'browseSourceFolder', 'selectAllSourceFolderFiles', 'copySharePointFile', 'importSelectedFromSharePoint', 'Browse SharePoint →']) {
             if (!source.includes(marker)) throw new Error(`SharePoint folder-import capability missing: ${marker}`);
           }
           if (source.includes('Direct SharePoint folder import is temporarily disabled')) throw new Error('SharePoint import UI is disabled.');
-          console.log('Validated exact package versions, existing production application IDs, production computer-upload REST route, and SharePoint folder-import code.');
+          console.log('Validated exact package versions, existing production application IDs, classic upload route, ResourcePath AddStubUsingPath fallback, and SharePoint folder-import code.');
           NODE
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Using exact source: $SOURCE_ZIP"
@@ -100,16 +100,16 @@ jobs:
           unzip -t "$PACKAGE"
           unzip -p "$PACKAGE" AppManifest.xml > "$RUNNER_TEMP/AppManifest.xml"
           grep -q 'ProductID="b8c4e0a7-7b3f-4a8d-9e12-6f1a2c8d9e41"' "$RUNNER_TEMP/AppManifest.xml"
-          grep -q 'Version="0.6.9.10"' "$RUNNER_TEMP/AppManifest.xml"
+          grep -q 'Version="0.6.9.11"' "$RUNNER_TEMP/AppManifest.xml"
           unzip -p "$PACKAGE" '*/WebPart_*.xml' | grep -q '4f9a2d81-2d6e-4b6b-9a8f-1c3d5e7f9012'
-          echo "Verified package integrity, app Product ID and package version: $PACKAGE"
+          echo "Verified package integrity, existing Product ID, web-part ID and version 0.6.9.11."
           ls -lh "$PACKAGE"
           sha256sum "$PACKAGE"
 
       - name: Upload generated SPPKG as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: kapture-admin-portal-sppkg-v0.6.9.10
+          name: kapture-admin-portal-sppkg-v0.6.9.11
           path: ${{ env.PROJECT_DIR }}/sharepoint/solution/kapture-admin-portal.sppkg
           if-no-files-found: error
           retention-days: 14
