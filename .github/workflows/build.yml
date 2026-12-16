@@ -36,7 +36,7 @@ jobs:
           const fs = require('fs');
           const path = require('path');
           const root = process.argv[2];
-          const expected = '0.6.9.13';
+          const expected = '0.6.9.14';
           const productId = 'b8c4e0a7-7b3f-4a8d-9e12-6f1a2c8d9e41';
           const webpartId = '4f9a2d81-2d6e-4b6b-9a8f-1c3d5e7f9012';
           const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -98,7 +98,7 @@ jobs:
           unzip -t "$PACKAGE"
           unzip -p "$PACKAGE" AppManifest.xml > "$RUNNER_TEMP/AppManifest.xml"
           grep -q 'ProductID="b8c4e0a7-7b3f-4a8d-9e12-6f1a2c8d9e41"' "$RUNNER_TEMP/AppManifest.xml"
-          grep -q 'Version="0.6.9.13"' "$RUNNER_TEMP/AppManifest.xml"
+          grep -q 'Version="0.6.9.14"' "$RUNNER_TEMP/AppManifest.xml"
           unzip -p "$PACKAGE" '*/WebPart_*.xml' | grep -q '4f9a2d81-2d6e-4b6b-9a8f-1c3d5e7f9012'
           echo "Verified package identity and version: $PACKAGE"
           ls -lh "$PACKAGE"
