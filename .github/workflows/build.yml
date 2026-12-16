@@ -17,7 +17,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Find, extract and validate v0.6.9.15 source
+      - name: Find, extract and validate v0.6.9.16 source
         id: source
         shell: bash
         run: |
@@ -35,7 +35,7 @@ jobs:
                  [ -s "$project/src/webparts/kaptureAdmin/KaptureAdminWebPart.manifest.json" ] &&
                  [ -s "$project/src/webparts/kaptureAdmin/components/KaptureAdmin.tsx" ]; then
                 version="$(node -e "try{process.stdout.write(require(process.argv[1]).version||'')}catch(e){}" "$pkg")"
-                if [ "$version" = "0.6.9.15" ]; then
+                if [ "$version" = "0.6.9.16" ]; then
                   printf '%s\n' "$project" >> "$WORK/candidates.txt"
                 fi
               fi
@@ -61,7 +61,7 @@ jobs:
 
           mapfile -t PROJECTS < <(sort -u "$WORK/candidates.txt")
           if [ "${#PROJECTS[@]}" -lt 1 ]; then
-            echo "::error::Expected exactly one v0.6.9.15 SPFx source project inside repository ZIP files; found ${#PROJECTS[@]}."
+            echo "::error::Expected exactly one v0.6.9.16 SPFx source project inside repository ZIP files; found ${#PROJECTS[@]}."
             echo "ZIP files found:"
             find "$GITHUB_WORKSPACE" -type f -name '*.zip' -printf '%P\n' | sort || true
             echo "Projects detected:"
@@ -79,17 +79,17 @@ jobs:
           for candidate in "${PROJECTS[@]:1}"; do
             candidate_fingerprint="$(fingerprint "$candidate")"
             if [ "$candidate_fingerprint" != "$expected_fingerprint" ]; then
-              echo "::error::Multiple different v0.6.9.15 source projects found. Keep only one matching source/release ZIP."
+              echo "::error::Multiple different v0.6.9.16 source projects found. Keep only one matching source/release ZIP."
               exit 1
             fi
           done
-          echo "Using validated v0.6.9.15 project: $PROJECT_DIR"
+          echo "Using validated v0.6.9.16 project: $PROJECT_DIR"
 
           node - "$PROJECT_DIR" <<'NODE'
           const fs = require('fs');
           const path = require('path');
           const root = process.argv[2];
-          const expected = '0.6.9.15';
+          const expected = '0.6.9.16';
           const productId = 'b8c4e0a7-7b3f-4a8d-9e12-6f1a2c8d9e41';
           const webpartId = '4f9a2d81-2d6e-4b6b-9a8f-1c3d5e7f9012';
           const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -121,7 +121,10 @@ jobs:
             'KAPTURE_UPLOAD_RETRY_IDEMPOTENT_V0_6_9_15',
             'alreadyPresent',
             'pre-upload check failed',
-            'Upload diagnostics'
+            'Upload diagnostics',
+            'onFolderChange',
+            'webkitdirectory',
+            'webkitRelativePath'
           ];
           for (const marker of required) {
             if (!source.includes(marker)) throw new Error('Required existing upload functionality or retry fix missing: '+marker);
@@ -165,7 +168,7 @@ jobs:
           unzip -t "$PACKAGE"
           unzip -p "$PACKAGE" AppManifest.xml > "$RUNNER_TEMP/AppManifest.xml"
           grep -q 'ProductID="b8c4e0a7-7b3f-4a8d-9e12-6f1a2c8d9e41"' "$RUNNER_TEMP/AppManifest.xml"
-          grep -q 'Version="0.6.9.15"' "$RUNNER_TEMP/AppManifest.xml"
+          grep -q 'Version="0.6.9.16"' "$RUNNER_TEMP/AppManifest.xml"
           unzip -p "$PACKAGE" '*/WebPart_*.xml' | grep -q '4f9a2d81-2d6e-4b6b-9a8f-1c3d5e7f9012'
           echo "Verified package identity and version."
           ls -lh "$PACKAGE"
@@ -174,7 +177,7 @@ jobs:
       - name: Upload generated SPPKG as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: kapture-admin-portal-sppkg-v0.6.9.15
+          name: kapture-admin-portal-sppkg-v0.6.9.16
           path: ${{ env.PROJECT_DIR }}/sharepoint/solution/kapture-admin-portal.sppkg
           if-no-files-found: error
           retention-days: 14
